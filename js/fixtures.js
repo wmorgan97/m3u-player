@@ -119,7 +119,7 @@ export const F1_TEAMS = { 'red bull': ['Max Verstappen', 'Isack Hadjar'], ferrar
   cadillac: ['Sergio Pérez', 'Valtteri Bottas'] };
 
 // "Rolex Paris Masters" -> "Paris Masters": title sponsors in front of the tournament.
-const T_SPONSOR = /^(?:rolex|prudential|mutua|bnp paribas|reto win|lexus|nitto|cinch|hsbc|terra wortmann|libema|boss|mubadala|adidas|internazionali bnl d'italia)\s+/i;
+const T_SPONSOR = /^(?:rolex|prudential|mutua|bnp paribas|reto win|lexus|nitto|cinch|hsbc|terra wortmann|libema|boss|mubadala|adidas|fage|internazionali bnl d'italia)\s+/i;
 const T_BIG = /masters|indian wells|miami open|mutua madrid|madrid open|internazionali|italian open|canadian open|national bank|cincinnati|shanghai|wuhan|china open|dubai|qatar|doha/i;
 const tennisRank = ev => ev.major ? 90 : /\bfinals?\b/i.test(ev.name || '') && !/next ?gen/i.test(ev.name || '') ? 82 : T_BIG.test(ev.name || '') ? 74 : IMPORTANCE.Tennis ?? 52;
 const ukDay = t => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(t).replace(/-/g, '');
@@ -320,15 +320,118 @@ export function programmeIndex(progs, now = Date.now()) {
     if (p.end <= now - 4 * HOUR) continue;
     // Not sports.js isNoise: an event channel whose programme is its own name ("NFL | 03 - 1pm Titans at Bengals") or
     // a long block is fine here, because a match needs both teams and the kick-off time.
-    if (isNotGame(p.title, now) || (!MATCHUP.test(p.title) && !classify(p.title))) continue;
+    if (isNotGame(p.title, now) || NO_EVENT.test(p.title) || (!MATCHUP.test(p.title) && !classify(p.title) && !TOUR_NAMED.test(foldName(p.title)) && !dedicatedSport(p.name))) continue;
     const prog = [p.start, p.end, p.title, p.desc || ''];
-    const it = { ...p, t: foldName(p.title), live: isLiveEvent(prog), women: isWomens(p.title, p.desc), sport: classify(p.title)?.sport || null };
+    const it = { ...p, t: foldName(p.title), live: isLiveEvent(prog), women: isWomens(p.title, p.desc), sport: classify(p.title)?.sport || dedicatedSport(p.name) || null };
     for (let h = Math.floor(p.start / HOUR); h <= Math.floor((p.end - 1) / HOUR); h++) {
       const l = byHour.get(h);
       if (l) l.push(it); else byHour.set(h, [it]);
     }
   }
   return byHour;
+}
+
+// ---------- individual sports: the guide lists the tournament, not the players ----------
+// "Live Tennis: WTA Finals 2026", "Finale de la WTA 2026 - Match 1", "Live WTA Finals: Day 1 Singles", "AU (STAN 25) | Indian Wells".
+// A fixture's tournament name is cut to a tour ("wta") + the event ("finals") + the place ("indian wells"); a listing that names
+// the tour and event (or the place) in its TITLE, on air when the match starts, is probably the coverage ("Likely on …").
+const NO_EVENT = /no event streaming/i;
+const TOUR_NAMED = /\b(?:wta|atp|indian wells)\b/;
+const T_FILLER = new Set('the a of de la le du des and presented by tennis tour live open masters championships championship classic international cup 1000 500 250 ladies mens womens men women singles doubles day round match'.split(' '));
+// Other tournaments' places: a listing naming one of these (and not the fixture's own place) is a different event.
+const T_PLACES = ['hong kong', 'canadian', 'montreal', 'toronto', 'wuhan', 'chennai', 'paris', 'madrid', 'rome', 'miami', 'cincinnati', 'shanghai', 'beijing', 'tokyo', 'seoul', 'brisbane', 'sydney', 'melbourne', 'adelaide', 'auckland',
+  'dubai', 'doha', 'abu dhabi', 'stuttgart', 'eastbourne', 'queens', 'halle', 'wimbledon', 'roland garros', 'us open', 'australian open', 'monte carlo', 'barcelona', 'hamburg', 'basel', 'vienna', 'turin', 'riyadh', 'jeddah', 'guadalajara', 'washington', 'los cabos', 'osaka', 'tokyo', 'linz', 'ningbo', 'zhengzhou', 'monterrey', 'charleston', 'strasbourg', 'berlin', 'birmingham', 'nottingham', 'cluj', 'bogota'];
+const SKIP_PLACE = /^(?:finals?|tour|next gen)$/;
+/** { tour: 'wta'|'atp'|'', core: 'finals'|'', place: 'indian wells', label: 'WTA Finals' } for a tournament, or null. */
+export function tournamentKey(f) {
+  if (f.sport !== 'tennis' || f.home) return null;
+  const t = foldName(String(f.title || '').replace(T_SPONSOR, '')).split(' ').filter(Boolean);
+  const tour = /^(?:wta|atp)$/i.test(f.comp || '') ? String(f.comp).toLowerCase() : (t.find(w => w === 'wta' || w === 'atp') || '');
+  const words = t.filter(w => w !== 'wta' && w !== 'atp' && !/^(?:19|20)\d\d$/.test(w));
+  const core = words.includes('finals') ? 'finals' : '';
+  const place = words.filter(w => !T_FILLER.has(w) && !SKIP_PLACE.test(w)).join(' ');
+  if (!core && !place) return null;
+  return { tour, core, place, label: [tour.toUpperCase(), core && 'Finals', !core && place && words.filter(w => !/^(?:19|20)\d\d$/.test(w)).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() };
+}
+/** Does a listing's TITLE name this tournament (and no other)? t: the folded title. */
+export function titleNamesTournament(t, k) {
+  if (!k) return false;
+  t = ` ${t.replace(/\bfinale\b/g, 'finals').replace(/\b(?:de la|de|du|la|le)\b/g, ' ').replace(/\s+/g, ' ').trim()} `;
+  const wta = t.includes(' wta '), atp = t.includes(' atp ');
+  if ((k.tour === 'wta' && atp && !wta) || (k.tour === 'atp' && wta && !atp)) return false;   // the other tour
+  const placeHit = !!k.place && t.includes(` ${k.place} `);
+  const coreHit = !!k.core && t.includes(` ${k.core} `) && (k.tour ? t.includes(` ${k.tour} `) : true);
+  if (!placeHit && !coreHit) return false;
+  // Another tournament named: "WTA Final: Hong Kong", "ATP Paris Masters" (a singular "final" with a place is a final of that event).
+  if (T_PLACES.some(pl => pl !== k.place && t.includes(` ${pl} `) && !(k.place && k.place.includes(pl)))) return false;
+  if (!placeHit && /\bfinal\b/.test(t) && !/\bfinals\b/.test(t)) return false;
+  return true;
+}
+const UK_CH = /\b(?:sky sports|tnt|premier sports|eurosport|bbc|itv|amazon|dazn)\b|\buk\b|\bgb\b/i;
+/** Tournament-level coverage of an individual-sport fixture from the guide: programmes naming the tournament that are on
+ *  at its start (or live now). [{ id, name, start, end, title, desc, live, ev: 'tournament', tour: 'WTA Finals' }], UK first, longest overlap. */
+export function tournamentChannelsFor(f, byHour, now = Date.now()) {
+  const k = tournamentKey(f);
+  if (!k) return [];
+  const from = f.start - 30 * MIN, to = f.start + 30 * MIN, seen = new Set(), out = [];
+  for (let h = Math.floor((Math.min(from, f.status === 'live' ? now : from)) / HOUR); h <= Math.floor(Math.max(to, f.status === 'live' ? now : to) / HOUR); h++) {
+    for (const p of byHour.get(h) || []) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      if (NO_EVENT.test(p.title) || (p.sport && p.sport !== 'tennis') || !titleNamesTournament(p.t, k)) continue;
+      const onAtStart = p.start <= to && p.end >= f.start, onNow = f.status === 'live' && p.start <= now && p.end > now;
+      if (!onAtStart && !onNow) continue;
+      out.push({ ...p, overlap: Math.max(0, Math.min(p.end, f.end) - Math.max(p.start, f.start)), now: p.start <= now && p.end > now });
+    }
+  }
+  const best = new Map();
+  for (const p of out) { const b = best.get(p.id); if (!b || p.overlap > b.overlap) best.set(p.id, p); }
+  return [...best.values()].sort((a, b) => (UK_CH.test(b.name) - UK_CH.test(a.name)) || (b.now - a.now) || b.overlap - a.overlap).slice(0, 12)
+    .map(({ id, name, start, end, title, desc, live }) => ({ id, name, start, end, title, desc: (desc || '').slice(0, 300), live: !!live, ev: 'tournament', tour: k.label }));
+}
+
+// ---------- dedicated sport channels: what a channel carries all day, whatever the programme is called ----------
+// Names are folded (lower case, no accents). A multi-sport channel (Main Event, Arena, Mix, ESPN, beIN) carries no sport of its own.
+const SPORT_CHANNELS = [
+  ['tennis', /\b(?:sky sports tennis|tennis channel|tennis\b.*\bchannel|eurosport|tnt sports?|premier sports|tsn|bein|stan sport|supertennis|sport klub tennis|tva sports|sportsnet|tennistv)\b/, /\btennis\b|\bstan\b.*\bsport\b|supertennis/],
+  ['golf', /\b(?:sky sports golf|golf channel|pga tour live|golftv|golf)\b/],
+  ['f1', /\b(?:sky sports f1|f1 tv|dazn f1|sky sports racing|motorsport|motogp|moto gp)\b/],
+  ['cricket', /\b(?:sky sports cricket|willow|fox cricket|cricket)\b/],
+  ['darts', /\b(?:sky sports darts|pdc|darts)\b/],
+  ['snooker', /\b(?:snooker|sky sports snooker)\b/],
+  ['ufc', /\b(?:ufc|fight pass|sky sports boxing|box office)\b/],
+  ['rugby', /\b(?:sky sports rugby|premier sports rugby|rugby)\b/],
+];
+// Only these name the sport on their own (not Eurosport, TSN, beIN or TNT, which carry several).
+const OWN_SPORT = { tennis: /\bsky sports tennis\b|\btennis channel\b|\bsupertennis\b|\bstan sport\b|\btennistv\b/, golf: /./, f1: /./, cricket: /./, darts: /./, snooker: /./, ufc: /\bufc\b|\bfight pass\b|\bbox office\b/, rugby: /./ };
+/** The sport a channel is dedicated to (from its name), or null. */
+export function dedicatedSport(name) {
+  const n = foldName(name);
+  for (const [sport, re] of SPORT_CHANNELS) if (OWN_SPORT[sport].test(n) && re.test(n)) return sport;
+  return null;
+}
+const NOT_LIVE = /\b(?:highlights?|replays?|repeats?|classic|magazine|preview|review|show|studio|rewind|catch[- ]?up|recap|archive|best of|documentary|story)\b/;
+const ukDedicated = n => UK_CH.test(n) && /sky sports|premier sports|tnt|eurosport|bbc|\buk\b/i.test(n);
+/** The score says it's on: every live-now programme in the fixture's sport (dedicated channel, or titled with the sport),
+ *  never needing a name in the title. Tournament-named ones were found first; this finds the rest. */
+export function liveSportChannelsFor(f, byHour, now = Date.now()) {
+  if (f.home || f.status !== 'live' || !['tennis', 'golf', 'f1', 'ufc', 'cricket', 'rugby', 'darts', 'snooker'].includes(f.sport)) return [];
+  const seen = new Set(), out = [];
+  const other = f.sport === 'tennis' ? (f.comp === 'ATP' ? /\bwta\b|women/ : f.comp === 'WTA' ? /\batp\b|\bmen s\b/ : null) : null;
+  const k = tournamentKey(f);
+  for (const p of byHour.get(Math.floor(now / HOUR)) || []) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    if (p.start > now || p.end <= now || p.sport !== f.sport || NO_EVENT.test(p.title) || NOT_LIVE.test(p.t) || (other && other.test(p.t))) continue;
+    if (k && T_PLACES.some(pl => pl !== k.place && ` ${p.t} `.includes(` ${pl} `))) continue;   // another event's coverage
+    const own = dedicatedSport(p.name) === f.sport;
+    if (!own && !p.live && !(k && titleNamesTournament(p.t, k))) continue;   // a news show on a general channel, not coverage
+    out.push({ ...p, own });
+  }
+  const best = new Map();
+  for (const p of out) { const b = best.get(p.id); if (!b || (p.live && !b.live)) best.set(p.id, p); }
+  return [...best.values()].sort((a, b) => (ukDedicated(b.name) - ukDedicated(a.name)) || (UK_CH.test(b.name) - UK_CH.test(a.name)) || (b.own - a.own) || (b.live - a.live)).slice(0, 12)
+    .map(({ id, name, start, end, title, desc, live }) => ({ id, name, start, end, title, desc: (desc || '').slice(0, 300), live: !!live, ev: 'sportlive', tour: k?.label || f.comp || '' }));
 }
 
 const F1_SESSION = { 'Practice 1': /practice 1|\bfp1\b|first practice/, 'Practice 2': /practice 2|\bfp2\b|second practice/, 'Practice 3': /practice 3|\bfp3\b|third practice/,
@@ -438,6 +541,8 @@ export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () 
     if (f.status === 'final' || f.status === 'postponed') continue;
     const l = channelsFor(f, byHour);
     for (const c of clubChannelsFor(f, clubs, progsOf, now)) if (!l.some(x => x.id === c.id)) l.push(c);
+    if (!l.length) l.push(...tournamentChannelsFor(f, byHour, now));
+    if (!l.length) l.push(...liveSportChannelsFor(f, byHour, now));
     if (l.length) out[f.id] = l;
   }
   return out;
@@ -445,7 +550,7 @@ export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () 
 
 /** How sure "where to watch" is, best first: a programme naming both teams tagged live; one on air (not tagged); the
  *  club's own channel confirmed by its guide; a club channel by name only (the app's guess, no guide entry). */
-export const EVIDENCE = { live: 3, listed: 2, event: 2, club: 1, likely: 0 };
+export const EVIDENCE = { live: 3, listed: 2, event: 2, club: 1, tournament: 0, sportlive: 0, likely: 0 };
 
 /** Soonest first; at the same time, the bigger competition first. */
 export function sortFixtures(list) {

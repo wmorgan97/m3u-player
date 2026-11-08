@@ -4509,7 +4509,7 @@ async function loadFixtureChannels(force = false) {
           const out = on.get(id) || [];
           for (const m of list) {
             for (const c of ix.byId.get(String(m.id).toLowerCase()) || ix.byName.get(normName(m.name)) || []) {
-              if (!out.some(x => x.channel.url === c.url)) out.push({ channel: c, prog: [m.start, m.end, m.title, m.desc || ''], live: !!m.live, ev: m.ev || (m.live ? 'live' : 'listed') });
+              if (!out.some(x => x.channel.url === c.url)) out.push({ channel: c, prog: [m.start, m.end, m.title, m.desc || ''], live: !!m.live, ev: m.ev || (m.live ? 'live' : 'listed'), ...(m.tour ? { tour: m.tour } : {}) });
             }
           }
           on.set(id, out);
@@ -4540,6 +4540,7 @@ async function loadFixtureChannels(force = false) {
       if (main && x.ev === 'live') return 50;
       if (main && x.ev === 'listed') return 40;
       if (x.ev === 'club') return 20;
+      if (x.ev === 'tournament' || x.ev === 'sportlive') return 25;
       return 30 + (x.named && x.ev !== 'event' ? 5 : 0) + (x.how === 'id' ? 3 : 0) + (x.ev === 'live' ? 1 : 0);
     };
     for (const l of on.values()) l.sort((a, b) => score(b) - score(a) || (isUkChannel(b.channel) - isUkChannel(a.channel)) || sportsPrefer(b.channel) - sportsPrefer(a.channel));
@@ -4615,7 +4616,8 @@ function fxItem(f) {
     if (tc) return { f, channel: tc.channel, prog: [f.start, f.end, fixtureTitle(f), `${f.comp || ''} — probably on the ${tc.side === 'match' ? 'match' : 'club'} channel (not in its guide)`], live: false, teamCh: true, ev: 'likely', title: fixtureTitle(f), comp: f.comp, sport: f.sport, start: f.start, rank: f.compRank };
   }
   const evGroup = !!best && best.ev !== 'club' && (US_PASS.test(best.channel.group || '') || /\bevents?\b/i.test(best.channel.group || ''));
-  return { f, channel: best?.channel || null, prog: best?.prog || null, live: !!best?.live, ev: best?.ev || null, evGroup,
+  const alts = (best && (best.ev === 'tournament' || best.ev === 'sportlive') ? (fxHub.on.get(f.id) || []).filter(x => x !== best && x.ev === best.ev).slice(0, 8).map(x => x.channel) : []);
+  return { f, channel: best?.channel || null, prog: best?.prog || null, live: !!best?.live, ev: best?.ev || null, tour: best?.tour || '', alts, evGroup,
     teamCh: !!best && !evGroup && (best.ev === 'club' || isTeamChannelGroup(best.channel.group)), title: fixtureTitle(f), comp: f.comp, sport: f.sport,
     start: f.allDay && best ? best.prog[0] : f.start, rank: f.compRank, main: !!best && !isEventGroup(best.channel.group) };
 }
@@ -4626,9 +4628,14 @@ const guideItem = it => ({ ...it, start: it.prog[0], rank: importance(it) });
 const teamChLabel = c => channelLabel(c.name).replace(/\s*\/\/.*$/, '').replace(/^.*\|\s*/, '').replace(/\s+(?:tv|channel)$/i, '');
 // League-pass / PPV channels go by their group ("On NBA League Pass"): their names are long and change daily.
 const passLabel = g => String(g || '').replace(/[^\p{L}\p{N}&+./' -]+/gu, ' ').replace(/[ᴬ-ᵪᶜ-ᶿ²³¹⁰-₟]+/g, '').replace(/\s+/g, ' ').trim();
+const ukChName = c => channelLabel(c.name).replace(/^\s*(?:uk|gb)\s*[:|\-]\s*/i, '').replace(/\s*\/\/.*$/, '').trim() || c.name;
+// Why this channel: the guide's programme name ("Live on Sky Sports Tennis · WTA Finals: Day 1 Singles"; the tile already has a live marker).
+const fxProg = it => { const t = String(it.prog?.[2] || '').replace(it.f?.status === 'live' ? /^live\s*[:|-]?\s*/i : /^$/, '').trim(); return t ? ` · ${esc(t)}` : ''; };
 const fxWhere = it => it.channel && it.evGroup ? `<span class="sp-on">On ${esc(passLabel(it.channel.group) || channelLabel(it.channel.name))}</span>`
   : it.channel
-  ? (it.ev === 'likely' ? `<span class="sp-likely">Likely on ${esc(teamChLabel(it.channel))} channel</span>` : `<span class="sp-on">On ${esc(it.teamCh ? `${teamChLabel(it.channel)} channel` : channelLabel(it.channel.name))}</span>`)
+  ? (it.ev === 'tournament' ? `<span class="sp-likely">Likely on ${esc(ukChName(it.channel))}${fxProg(it)}</span>`
+    : it.ev === 'sportlive' ? `<span class="sp-on">Live on ${esc(ukChName(it.channel))}${fxProg(it)}</span>`
+    : it.ev === 'likely' ? `<span class="sp-likely">Likely on ${esc(teamChLabel(it.channel))} channel</span>` : `<span class="sp-on">On ${esc(it.teamCh ? `${teamChLabel(it.channel)} channel` : channelLabel(it.channel.name))}</span>`)
   : fxHub.chAt || !it.f ? '<span class="sp-off">Not on your channels</span>' : '';
 const fxLines = (it, live = false) => it.f?.home
   ? `<span class="sp-fx-team">${crest(it.f.home)}<span>${esc(fxName(it.f.home))}</span>${it.f.status !== 'scheduled' && it.f.home.score != null && !hideScores() ? `<b>${esc(it.f.home.score)}</b>` : ''}</span>
@@ -4921,7 +4928,8 @@ function sportsClick(e) {
   const lv = e.target.closest('[data-live]');
   if (lv) {
     const it = sportsHub.shown.live[+lv.dataset.live], list = sportsHub.shown.live.filter(x => x.channel);
-    if (it?.channel) playChannel(list.map(x => x.channel), list.indexOf(it));
+    if (it?.channel && it.alts?.length) playChannel([it.channel, ...it.alts], 0);   // tournament-level: the other channels showing it are a channel-change away
+    else if (it?.channel) playChannel(list.map(x => x.channel), list.indexOf(it));
     else if (hasDetail(it?.f)) fxDetailSheet(it);
     return;
   }

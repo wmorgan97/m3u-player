@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normaliseEspn, fixtureTitle, isOn, foldName, teamVariants, titleHasTeams, followMatches, programmeIndex, channelsFor, matchChannels, sortFixtures, clubIndex, clubChannelsFor, eventChannelsFor, nameDate, isEventGroup,
-  teamChannelFor, teamChannelIndex, isTeamChannelGroup, fixtureForProgramme, dedupeFollows, followTeamKey } from '../js/fixtures.js';
+  tournamentKey, titleNamesTournament, liveSportChannelsFor, dedicatedSport, teamChannelFor, teamChannelIndex, isTeamChannelGroup, fixtureForProgramme, dedupeFollows, followTeamKey } from '../js/fixtures.js';
 
 // Trimmed from ESPN's scoreboard replies of 1 Nov 2026 (site.api.espn.com/apis/site/v2/sports/…/scoreboard).
 const team = (id, displayName, shortDisplayName, name = displayName) => ({ id, displayName, shortDisplayName, name, logo: `https://a.espncdn.com/i/teamlogos/soccer/500/${id}.png` });
@@ -379,4 +379,67 @@ test('one tile per followed team: Lakers and Los Angeles Lakers', () => {
   const follows = ['Lakers', 'Los Angeles Lakers', 'Man Utd', 'Manchester United', 'Chelsea', 'Chelsea Women', 'Celtics'].map(q => ({ q }));
   assert.deepEqual(dedupeFollows(follows, [nba, pl]).map(f => f.q), ['Lakers', 'Man Utd', 'Chelsea', 'Chelsea Women', 'Celtics']);
   assert.equal(followTeamKey('Spurs', []), followTeamKey('Tottenham Hotspur', []));   // no fixtures: by alias
+});
+
+// ---------- individual sports: tournament-level and dedicated-channel matching (the user's real guide listings, 8 Nov 2026) ----------
+const Zt = s => Date.parse(s);
+const L = (id, name, title, a, b, desc = '') => ({ id, name, title, start: Zt(a), end: Zt(b), desc });
+const D = '2026-11-08T', D1 = '2026-11-09T';
+const GUIDE = [
+  L('sky', 'UK: Sky Sports Tennis', 'Live Tennis: WTA Finals 2026', D + '20:30Z', D + '23:00Z'),
+  L('sky', 'UK: Sky Sports Tennis', 'Live WTA Finals', D + '23:00Z', D1 + '01:00Z'),
+  L('tva', 'CA: TVA Sports 2', 'Tennis: Finale de la WTA 2026 - Match 1', D + '20:00Z', D + '22:00Z'),
+  L('tva', 'CA: TVA Sports 2', 'Tennis: Finale de la WTA 2026 - Match 2', D + '22:00Z', D1 + '00:00Z'),
+  L('tsn', 'TSN HD', '2026 WTA Finals: Round Robin', D + '19:00Z', D + '23:00Z'),
+  L('ppv', 'PPV 4', 'Live | WTA Finals 2026: Day', D + '19:00Z', D + '23:00Z'),
+  L('stan', 'AU (STAN 25)', 'AU (STAN 25) | Indian Wells', D + '19:00Z', D + '23:00Z'),
+  L('tm', 'TiviMate Sports', 'Live WTA Finals: Day 1 Singles', D + '19:00Z', D + '23:00Z', 'Enjoy live action from the ATP and WTA Tours.'),
+  L('mix', 'UK: Sky Sports Mix', 'WTA Final: Hong Kong', D + '19:00Z', D + '23:00Z'),
+  L('atp', 'UK: Sky Sports Tennis 2', 'Live ATP Paris Masters', D + '19:00Z', D + '23:00Z'),
+  L('gen', 'Generic Tennis', 'Tennis', D + '19:00Z', D + '23:00Z', 'Enjoy live action from the ATP and WTA Tours.'),
+  L('nope', 'PPV 9', 'Live | WTA Finals 2026: NO EVENT STREAMING', D + '19:00Z', D + '23:00Z'),
+];
+const NOW = Zt(D + '20:10Z');
+const wtaFinals = (at, status = 'live') => ({ id: 'tennis.wta:1', sport: 'tennis', comp: 'WTA', title: 'FAGE WTA Finals Indian Wells', start: Zt(at), end: Zt(at) + 3 * 3600_000, status,
+  matches: [{ a: { name: 'Coco Gauff', sets: ['2'] }, b: { name: 'Jessica Pegula', sets: ['2'] } }] });
+const ids = (f, guide = GUIDE) => (matchChannels([f], programmeIndex(guide, NOW), undefined, undefined, NOW)[f.id] || []).map(c => c.id);
+
+test('tennis tournament: Gauff v Pegula at WTA Finals is on Sky Sports Tennis, by tournament and time, not by names', () => {
+  for (const at of [D + '20:00Z', D + '23:00Z']) {
+    const got = ids(wtaFinals(at));
+    assert.equal(got[0], 'sky', at);   // UK dedicated channel first
+    for (const id of ['tva', 'tsn', 'ppv', 'stan', 'tm']) assert.ok(got.includes(id), `${id} at ${at}`);
+    for (const id of ['mix', 'atp', 'gen', 'nope']) assert.ok(!got.includes(id), `${id} must not match at ${at}`);
+  }
+  const [first] = matchChannels([wtaFinals(D + '20:00Z')], programmeIndex(GUIDE, NOW), undefined, undefined, NOW)['tennis.wta:1'];
+  assert.equal(first.ev, 'tournament');
+  assert.equal(first.title, 'Live Tennis: WTA Finals 2026');   // the guide's own programme name, shown beside the channel
+  assert.equal(first.tour, 'WTA Finals');
+});
+test('tennis tournament: title forms (Day N Singles, no year, French, description alone is not enough)', () => {
+  const k = tournamentKey(wtaFinals(D + '20:00Z'));
+  assert.deepEqual([k.tour, k.core, k.place], ['wta', 'finals', 'indian wells']);
+  const t = s => titleNamesTournament(foldName(s), k);
+  for (const y of ['Live WTA Finals: Day 1 Singles', 'WTA Finals: Day 1', 'Live WTA Finals', 'Live Tennis: WTA Finals 2026', 'Tennis: Finale de la WTA 2026 - Match 2', 'AU (STAN 25) | Indian Wells Day 3', '2026 WTA Finals: Round Robin']) assert.ok(t(y), y);
+  for (const n of ['WTA Final: Hong Kong', 'Live ATP Finals: Turin', 'ATP Paris Masters', 'WTA Chennai Open', 'Tennis', 'ATP and WTA Tours', 'WTA Canadian Open']) assert.ok(!t(n), n);
+});
+test('tennis tournament: overlap with the match start picks the right TVA slot', () => {
+  const tva = at => ids(wtaFinals(at), GUIDE.filter(x => x.id === 'tva'));
+  assert.deepEqual(tva(D + '20:00Z'), ['tva']);
+  const f = wtaFinals(D + '23:30Z', 'scheduled');
+  assert.deepEqual(ids(f, GUIDE.filter(x => x.id === 'tva')), ['tva']);   // Match 2 (22:00-00:00) is on at 23:30
+  assert.deepEqual(ids(f, GUIDE.filter(x => x.id === 'tva').slice(0, 1)), []);   // Match 1 ended at 22:00
+});
+test('live score, no names, no tournament in the title: the dedicated sport channel is shown live; replays and general channels are not', () => {
+  const f = { id: 'g1', sport: 'tennis', comp: 'WTA', title: 'Some Open', start: Zt(D + '20:00Z'), end: Zt(D + '23:00Z'), status: 'live' };
+  const guide = [L('sky', 'UK: Sky Sports Tennis', 'Day 3: Evening Session', D + '19:00Z', D + '23:00Z'), L('hl', 'UK: Sky Sports Tennis 2', 'Tennis Highlights', D + '19:00Z', D + '23:00Z'),
+    L('mix', 'UK: Sky Sports Mix', 'Live Tennis', D + '19:00Z', D + '23:00Z', 'Live coverage'), L('news', 'UK: Sky Sports News', 'Sports news', D + '19:00Z', D + '23:00Z')];
+  const got = matchChannels([f], programmeIndex(guide, NOW), undefined, undefined, NOW)['g1'];
+  assert.deepEqual(got.map(c => c.id), ['sky', 'mix']);
+  assert.equal(got[0].ev, 'sportlive');
+  assert.equal(dedicatedSport('UK: Sky Sports Tennis'), 'tennis');
+  assert.equal(dedicatedSport('UK: Sky Sports Main Event'), null);
+  assert.equal(dedicatedSport('UK: Sky Sports Golf'), 'golf');
+  // not live: no guess
+  assert.deepEqual(matchChannels([{ ...f, status: 'scheduled' }], programmeIndex(guide, NOW), undefined, undefined, NOW)['g1'] || [], []);
 });
