@@ -9,7 +9,8 @@ import { episodeList, diffEpisodes, newEpisodeText } from './newepisodes.js';
 import { matchUpcoming } from './follow.js';
 import { wlKey, wlEntry, watchLaterList, adoptWatchLater } from './watchlater.js';
 import { SPORT_QUERIES, SPORTS, classify, cleanTitle, channelLabel, isNoise, isSportsChannel, isUkChannel, isWomens, wantsWomens, isLiveEvent, otherLanguage, buildSports, groupByDay, bySport, importance } from './sports.js';
-import { fixtureTitle, isOn as fxIsOn, followMatches, teamChannelFor, isTeamChannelGroup, isEventGroup, eventChannelsFor, namesPerson, fixtureForProgramme, dedupeFollows } from './fixtures.js';
+import { regionOk, regionRank, titleForeign, REGIONS, regionLabel, normRegion } from './sportsregion.js';
+import { collectEventChannels, visibilitySig, fixtureTitle, isOn as fxIsOn, followMatches, teamChannelFor, isTeamChannelGroup, isEventGroup, eventChannelsFor, namesPerson, fixtureForProgramme, dedupeFollows } from './fixtures.js';
 import { foldName, letterOf, orderGroups, bulkHidden, changedCount, moveName, newGroupsToHide } from './groups.js';
 import { $, esc, icon, toast, sheet, closeSheet, menu, confirmDialog, formSheet } from './ui.js';
 import { isNative, isTV, nativePlay, nativeShare, nativeVlc, nativeVlcClose, nativeDl, headersFromOpts } from './native.js';
@@ -317,7 +318,7 @@ const syncApi = (path = 'sync') => { let u = serverApi(path); const id = deviceP
 let syncing = null, syncAgain = false;
 const syncBody = () => JSON.stringify({
   favorites: state.favorites, favAt: syncMeta.favAt, recents: state.recents, recReset: syncMeta.recReset, progress: state.progress, sources: localSources(), reminders: localReminders(), follows: localFollows(), watchlater: state.watchlater || {}, hidden: localHidden(), gprefs: localGprefs(),
-  ...(state.settings.hideScoresAt ? { prefs: { hideScores: { v: !!state.settings.hideScores, at: state.settings.hideScoresAt } } } : {}),
+  ...(state.settings.hideScoresAt || state.settings.sportsRegionAt ? { prefs: { ...(state.settings.hideScoresAt ? { hideScores: { v: !!state.settings.hideScores, at: state.settings.hideScoresAt } } : {}), ...(state.settings.sportsRegionAt ? { sportsRegion: { v: sportsMode(), at: state.settings.sportsRegionAt } } : {}) } } : {}),
   ...(Object.keys(state.profiles || {}).length ? { profiles: state.profiles } : {}) });
 async function syncNow() {
   if (!canSync()) return;
@@ -347,6 +348,8 @@ async function syncNow() {
       if (d.follows) await adoptFollows(d.follows);
       const hs = d.prefs?.hideScores;   // Hide scores, set on another device (newest edit wins)
       if (hs && hs.at > (state.settings.hideScoresAt || 0)) { state.settings.hideScores = !!hs.v; state.settings.hideScoresAt = hs.at; db.set('settings', state.settings).catch(() => {}); changed = true; renderSportsSoon(); }
+      const sr = d.prefs?.sportsRegion;   // Sports channels from, set on another device
+      if (sr && sr.at > (state.settings.sportsRegionAt || 0)) { applySportsRegion(sr.v, sr.at); changed = true; }
       widgetSnapshot(); widgetFixtures();
       if (d.watchlater) {
         const before = JSON.stringify(watchLaterList(state.watchlater, state.progress).map(e => e.key));
@@ -4342,21 +4345,22 @@ const sportsChanCache = new WeakMap();
 const shortDay = t => { const d = fmtDay(t); return d === 'Today' || d === 'Tomorrow' ? d : new Date(t).toLocaleDateString([], { weekday: 'short' }); };
 // The channels results are matched to: visible live channels — UK ones (the default), or with "All countries" on,
 // English groups unless you chose every language.
-const sportsMode = () => (state.settings.sportsAll ? (state.settings.vodLanguage === 'all' ? 'any' : 'en') : 'uk');
+// "Sports channels from" (Settings per profile, synced as the `sportsRegion` pref): js/sportsregion.js. Older installs: the UK toggle.
+const sportsMode = () => normRegion(state.settings.sportsRegion ?? (state.settings.sportsAll ? 'english' : 'uk'));
 const SPORTS_CANDIDATE = /tv ?guide|\bsports?\b|\bppv\b|\bevents?\b|\bteams?\b|\bclubs?\b|\bepl\b|premier league|sunday ticket|league pass|center ice|mlb\.?tv|\b(?:nfl|nba|wnba|nhl|mlb|mls|ncaa|ufc|f1|wwe|efl|spfl)\b|college|football|soccer|racing|golf|tennis|boxing|darts|cricket|rugby|dazn|espn|bein|eurosport|tnt|sky ?sports/i;
 function sportsChannels(p) {
   const all = m3uKinds(p)?.live || p.channels, mode = sportsMode();
-  const hit = sportsChanCache.get(all);
-  if (hit && hit.mode === mode && hit.n === all.length) return hit.list;
+  const hit = sportsChanCache.get(all), vsig = visibilitySig(p, state.unlocked);   // hidden / locked groups change without the channel list changing
+  if (hit && hit.mode === mode && hit.n === all.length && hit.vsig === vsig) return hit.list;
   // US league-pass and PPV event groups ("🏀 NBA League Pass", "🎟️ PPV Event") carry their games in English with no UK tag.
   // Only the candidate groups (TV guide groups and sports groups), never the whole playlist; decided once per group.
   const okGroup = new Map(), cand = g => { let v = okGroup.get(g); if (v === undefined) okGroup.set(g, v = SPORTS_CANDIDATE.test(g)); return v; };
   const list = all.filter(c => cand(c.group || '') && isLiveChannel(c) && !isSeparator(c) && visibleGroup(p, c.group || '') && (sportsLangOk(c) || US_PASS.test(c.group || ''))).map(c => ({ ...c, src: p.id }));
-  sportsChanCache.set(all, { mode, n: all.length, list });
+  sportsChanCache.set(all, { mode, n: all.length, vsig, list });
   return list;
 }
 const US_PASS = /league pass|sunday ticket|center ice|mlb\.?tv|ppv event|college (?:football|basketball)/i;
-const sportsLangOk = c => { const m = sportsMode(); return m === 'uk' ? isUkChannel(c) : m === 'any' || (isEnglishGroup(c.group || '') && !otherLanguage(c)); };
+const sportsLangOk = c => { const m = sportsMode(); return regionOk(c, m) && (m === 'all' || m === 'uk' || m === 'us' || m === 'ukus' || m === 'auto' || isEnglishGroup(c.group || '')); };
 const sportsSources = () => state.playlists.filter(p => !p.virtual && p.content !== 'vod' && epgUrls(p).length);
 
 async function loadSports(force = false) {
@@ -4508,6 +4512,7 @@ async function loadFixtureChannels(force = false) {
         for (const [id, list] of Object.entries((await r.json()).channels || {})) {
           const out = on.get(id) || [];
           for (const m of list) {
+            if ((m.ev === 'tournament' || m.ev === 'sportlive' || m.ev === 'candidate') && sportsMode() !== 'all' && titleForeign(m.title)) continue;   // a programme in a language you don't read
             for (const c of ix.byId.get(String(m.id).toLowerCase()) || ix.byName.get(normName(m.name)) || []) {
               if (!out.some(x => x.channel.url === c.url)) out.push({ channel: c, prog: [m.start, m.end, m.title, m.desc || ''], live: !!m.live, ev: m.ev || (m.live ? 'live' : 'listed'), ...(m.tour ? { tour: m.tour } : {}) });
             }
@@ -4518,7 +4523,18 @@ async function loadFixtureChannels(force = false) {
     }
     // Event / league-pass channels named after the game ("Lakers @ Jazz", "PPV EVENT 05: UFC 333 …"): by the feed's id in
     // the tvg-id, or by the name (with its date, if it has one, agreeing). Re-read on every load: providers rename daily.
-    const evChans = sportsSources().flatMap(p => sportsChannels(p).filter(c => isEventGroup(c.group)));
+    // From every live playlist, not only those with a guide, in your country setting or in the Sports channel cache: they are
+    // matched by their own names ("76ers @ Bulls"), so nothing upstream may empty this list.
+    const evChans = [], evDiag = {};
+    for (const p of state.playlists) {
+      if (p.virtual || p.content === 'vod') continue;
+      try {
+        const r = collectEventChannels(m3uKinds(p)?.live || p.channels, c => !isSeparator(c) && visibleGroup(p, c.group || ''));
+        evChans.push(...r.chans.map(c => ({ ...c, src: p.id })));
+        for (const [g, n] of Object.entries(r.groups)) evDiag[g] = (evDiag[g] || 0) + n;
+      } catch (e) { evDiag['error'] = String(e?.message || e); }
+    }
+    fxHub.diag = { at: Date.now(), eventGroups: evDiag, eventChannels: evChans.length };
     if (evChans.length) {
       for (const f of fxHub.list || []) {
         if (f.status === 'final' || f.status === 'postponed' || f.start > Date.now() + 3 * DAY || !(f.home || f.sport === 'ufc')) continue;
@@ -4541,9 +4557,10 @@ async function loadFixtureChannels(force = false) {
       if (main && x.ev === 'listed') return 40;
       if (x.ev === 'club') return 20;
       if (x.ev === 'tournament' || x.ev === 'sportlive') return 25;
+      if (x.ev === 'candidate') return 22;
       return 30 + (x.named && x.ev !== 'event' ? 5 : 0) + (x.how === 'id' ? 3 : 0) + (x.ev === 'live' ? 1 : 0);
     };
-    for (const l of on.values()) l.sort((a, b) => score(b) - score(a) || (isUkChannel(b.channel) - isUkChannel(a.channel)) || sportsPrefer(b.channel) - sportsPrefer(a.channel));
+    for (const l of on.values()) l.sort((a, b) => score(b) - score(a) || (regionRank(a.channel) - regionRank(b.channel)) || sportsPrefer(b.channel) - sportsPrefer(a.channel));
     fxHub.on = on; fxHub.chAt = Date.now();
   })().finally(() => { fxHub.chLoading = null; renderSportsSoon(); repaintSportsBells(); widgetSnapshot(); });
   return fxHub.chLoading;
@@ -4616,7 +4633,7 @@ function fxItem(f) {
     if (tc) return { f, channel: tc.channel, prog: [f.start, f.end, fixtureTitle(f), `${f.comp || ''} — probably on the ${tc.side === 'match' ? 'match' : 'club'} channel (not in its guide)`], live: false, teamCh: true, ev: 'likely', title: fixtureTitle(f), comp: f.comp, sport: f.sport, start: f.start, rank: f.compRank };
   }
   const evGroup = !!best && best.ev !== 'club' && (US_PASS.test(best.channel.group || '') || /\bevents?\b/i.test(best.channel.group || ''));
-  const alts = (best && (best.ev === 'tournament' || best.ev === 'sportlive') ? (fxHub.on.get(f.id) || []).filter(x => x !== best && x.ev === best.ev).slice(0, 8).map(x => x.channel) : []);
+  const alts = (best && (best.ev === 'tournament' || best.ev === 'sportlive' || best.ev === 'candidate') ? (fxHub.on.get(f.id) || []).filter(x => x !== best && (x.ev === best.ev || x.ev === 'candidate')).slice(0, 8).map(x => x.channel) : []);
   return { f, channel: best?.channel || null, prog: best?.prog || null, live: !!best?.live, ev: best?.ev || null, tour: best?.tour || '', alts, evGroup,
     teamCh: !!best && !evGroup && (best.ev === 'club' || isTeamChannelGroup(best.channel.group)), title: fixtureTitle(f), comp: f.comp, sport: f.sport,
     start: f.allDay && best ? best.prog[0] : f.start, rank: f.compRank, main: !!best && !isEventGroup(best.channel.group) };
@@ -4634,6 +4651,7 @@ const fxProg = it => { const t = String(it.prog?.[2] || '').replace(it.f?.status
 const fxWhere = it => it.channel && it.evGroup ? `<span class="sp-on">On ${esc(passLabel(it.channel.group) || channelLabel(it.channel.name))}</span>`
   : it.channel
   ? (it.ev === 'tournament' ? `<span class="sp-likely">Likely on ${esc(ukChName(it.channel))}${fxProg(it)}</span>`
+    : it.ev === 'candidate' ? `<span class="sp-on">Live now · Find a channel</span>`
     : it.ev === 'sportlive' ? `<span class="sp-on">Live on ${esc(ukChName(it.channel))}${fxProg(it)}</span>`
     : it.ev === 'likely' ? `<span class="sp-likely">Likely on ${esc(teamChLabel(it.channel))} channel</span>` : `<span class="sp-on">On ${esc(it.teamCh ? `${teamChLabel(it.channel)} channel` : channelLabel(it.channel.name))}</span>`)
   : fxHub.chAt || !it.f ? '<span class="sp-off">Not on your channels</span>' : '';
@@ -4716,7 +4734,7 @@ function renderFixtureSports(body, chipsEl) {
   }
   if (!live.length && !up.length) html += `<div class="empty sp-empty">${icon('trophy', 'big')}<p><b>No games in the next three days</b></p><p class="muted">${sportsFilter === 'all' ? 'Nothing from the big competitions or on your channels.' : 'Nothing in this sport.'}</p></div>`;
   else if (fxHub.chLoading && !fxHub.chAt) html += '<p class="muted sp-status">Finding the channels…</p>';
-  html += `<p class="muted sp-scope">${sportsFilter === 'all' ? 'Big games and everything on your channels · ' : ''}${state.settings.sportsAll ? 'Channels from every country' : 'UK channels'} · <button type="button" class="link" data-sp-scope>${state.settings.sportsAll ? 'UK only' : 'Show all countries'}</button></p>`;
+  html += `<p class="muted sp-scope">${sportsFilter === 'all' ? 'Big games and everything on your channels · ' : ''}Channels from ${esc(regionLabel(sportsMode()))} · <button type="button" class="link" data-sp-scope>Change</button> · <button type="button" class="link" data-sp-diag>Diagnostics</button></p>`;
   body.innerHTML = html;
   for (const [key, left] of keep) { const el = body.querySelector(`[data-keep="${key}"]`); if (el) el.scrollLeft = left; }
   addRowArrows(body);
@@ -4724,6 +4742,21 @@ function renderFixtureSports(body, chipsEl) {
 
 // An F1 session, a tennis day or a UFC card in full: the weekend's sessions (and the running order), the order of play
 // with scores, the fight card (main event first). Watch / Remind for its channel; Follow for the people in it.
+// "Live now · Find a channel": every channel showing this sport right now, with the guide's programme name; one press plays.
+function findChannelSheet(it) {
+  const f = it.f, now = Date.now();
+  const rows = (fxHub.on.get(f.id) || []).filter(x => x.ev === 'candidate');
+  if (!rows.length) return;
+  sheet(`<div class="detail"><div class="detail-title">${esc(fixtureTitle(f))}</div>
+    <p class="muted">${esc([f.comp, f.round].filter(Boolean).join(' · '))} · ${f.status === 'live' ? 'Live now' : 'Starting'}. Not sure which channel has it, so here is everything showing ${esc(f.sport)} now.</p>
+    <ul class="sp-list">${rows.map((x, i) => `<li class="sp-row" data-fc="${i}" role="button" tabindex="0"><span class="sp-time sp-now"><i class="nc-dot"></i>${x.prog[0] <= now ? 'Live' : esc(fmtTime(x.prog[0]))}</span>
+      <span class="sp-text"><span class="sp-title">${esc(ukChName(x.channel))}${/\b(4k|uhd)\b/i.test(x.channel.name) ? ' <small>4K</small>' : /\b(fhd|hd)\b/i.test(x.channel.name) ? ' <small>HD</small>' : ''}</span><span class="muted">${esc(x.prog[2])}</span></span></li>`).join('')}</ul></div>`, {
+    onMount: el => el.querySelectorAll('[data-fc]').forEach(li => {
+      const go = () => { closeSheet(); playChannel(rows.map(x => x.channel), +li.dataset.fc); };
+      li.addEventListener('click', go); li.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    }),
+  });
+}
 function fxDetailSheet(it) {
   const f = it.f, now = Date.now();
   const fol = q => `<button type="button" class="sp-fol${isFollowing(q) ? ' on' : ''}" data-fq="${esc(q)}" aria-pressed="${isFollowing(q)}">${esc(isFollowing(q) ? 'Following' : 'Follow')}</button>`;
@@ -4880,7 +4913,7 @@ function renderSports() {
       html += `<p class="muted sp-status">Checking more sports…</p>`;
     }
   }
-  if (html && sportsHub.at) html += `<p class="muted sp-scope">${state.settings.sportsAll ? 'Channels from every country' : 'UK channels only'} · <button type="button" class="link" data-sp-scope>${state.settings.sportsAll ? 'UK only' : 'Show all countries'}</button></p>`;
+  if (html && sportsHub.at) html += `<p class="muted sp-scope">Channels from ${esc(regionLabel(sportsMode()))} · <button type="button" class="link" data-sp-scope>Change</button> · <button type="button" class="link" data-sp-diag>Diagnostics</button></p>`;
   body.innerHTML = html;
   for (const [key, left] of keep) { const el = body.querySelector(`[data-keep="${key}"]`); if (el) el.scrollLeft = left; }
   addRowArrows(body);
@@ -4906,14 +4939,44 @@ $('#sheet').addEventListener('click', e => {
   if (location.hash === '#/sports' && e.target.closest('[data-remind]')) setTimeout(() => repaintSportsBells(), 400);
 });
 
+// Why a game says what it says: event channels found per group, channels sent to the matcher, fixtures matched.
+function sportsDiagSheet() {
+  const d = fxHub.diag, lines = [`Sports channels from: ${regionLabel(sportsMode())}`, `Fixtures: ${(fxHub.list || []).length}, with a channel: ${fxHub.on.size}`,
+    `Channels checked: ${fxHub.chAt ? new Date(fxHub.chAt).toLocaleTimeString() : 'not yet'}`, `Guide playlists: ${sportsSources().length}`,
+    `Event / league-pass channels: ${d ? d.eventChannels : '?'}`, ...Object.entries(d?.eventGroups || {}).map(([g, n]) => `  ${g}: ${n}`)];
+  const byTier = {};
+  for (const l of fxHub.on.values()) { const t = l[0]?.ev || 'none'; byTier[t] = (byTier[t] || 0) + 1; }
+  lines.push(`Matched by tier: ${Object.entries(byTier).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`);
+  const text = lines.join('\n');
+  sheet(`<div class="detail"><div class="detail-title">Sports diagnostics</div><pre class="muted" style="white-space:pre-wrap;font-size:13px">${esc(text)}</pre><div class="detail-actions"><button class="btn primary" data-copy>Copy</button></div></div>`, {
+    onMount: el => el.querySelector('[data-copy]')?.addEventListener('click', () => navigator.clipboard?.writeText(text).catch(() => {})),
+  });
+}
+function applySportsRegion(v, at) {
+  state.settings.sportsRegion = normRegion(v); state.settings.sportsRegionAt = at;
+  db.set('settings', state.settings).catch(() => {});
+  Object.assign(sportsHub, { results: [], at: 0 }); sportsHub.teams.clear();
+  fxHub.on = new Map(); fxHub.chAt = 0;
+  if (location.hash === '#/sports') { loadFixtureChannels(true); loadSports(true); loadTeams(); renderSports(); }
+}
+// "Sports channels from": one choice per profile, synced (prefs.sportsRegion); foreign-language channels only under All.
+function sportsRegionSheet() {
+  const cur = sportsMode();
+  sheet(`<div class="detail"><div class="detail-title">Sports channels from</div>
+    <p class="muted">Foreign-language channels are left out unless you choose All countries. Applies to this profile on every device.</p>
+    <ul class="sp-list">${REGIONS.map(r => `<li class="sp-row" data-region="${r.id}" role="button" tabindex="0"><span class="sp-text"><span class="sp-title">${esc(r.label)}${r.id === cur ? ' ✓' : ''}</span>
+      <span class="muted">${esc({ auto: 'UK, Ireland, USA, Canada, Australia and NZ, in English', uk: 'UK and Irish channels', us: 'US and Canadian channels', ukus: 'UK, Irish, US and Canadian channels', english: 'Any country, English only', all: 'Every channel, any language' }[r.id])}</span></span></li>`).join('')}</ul></div>`, {
+    onMount: el => el.querySelectorAll('[data-region]').forEach(li => {
+      const go = () => { closeSheet(); if (li.dataset.region !== cur) { applySportsRegion(li.dataset.region, Date.now()); syncSoon(); } };
+      li.addEventListener('click', go); li.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    }),
+  });
+}
+
 function sportsClick(e) {
+  if (e.target.closest('[data-sp-diag]')) return sportsDiagSheet();
   if (e.target.closest('[data-sp-scope]')) {
-    state.settings.sportsAll = !state.settings.sportsAll;
-    db.set('settings', state.settings);
-    Object.assign(sportsHub, { results: [], at: 0 }); sportsHub.teams.clear();
-    fxHub.on = new Map(); fxHub.chAt = 0; loadFixtureChannels(true);
-    if (scrollY > 0) scrollTo({ top: 0 });
-    loadSports(true); loadTeams(); renderSports();
+    sportsRegionSheet();
     return;
   }
   const chip = e.target.closest('[data-sport]');
@@ -4928,13 +4991,14 @@ function sportsClick(e) {
   const lv = e.target.closest('[data-live]');
   if (lv) {
     const it = sportsHub.shown.live[+lv.dataset.live], list = sportsHub.shown.live.filter(x => x.channel);
-    if (it?.channel && it.alts?.length) playChannel([it.channel, ...it.alts], 0);   // tournament-level: the other channels showing it are a channel-change away
+    if (it?.ev === 'candidate') findChannelSheet(it);
+    else if (it?.channel && it.alts?.length) playChannel([it.channel, ...it.alts], 0);   // tournament-level: the other channels showing it are a channel-change away
     else if (it?.channel) playChannel(list.map(x => x.channel), list.indexOf(it));
     else if (hasDetail(it?.f)) fxDetailSheet(it);
     return;
   }
   const up = e.target.closest('[data-up]');
-  if (up) { const it = sportsHub.shown.up[+up.dataset.up]; if (hasDetail(it?.f)) fxDetailSheet(it); else if (it?.channel) programmeSheet(it.channel, it.prog); return; }
+  if (up) { const it = sportsHub.shown.up[+up.dataset.up]; if (it?.ev === 'candidate' && it.f?.status === 'live') findChannelSheet(it); else if (hasDetail(it?.f)) fxDetailSheet(it); else if (it?.channel) programmeSheet(it.channel, it.prog); return; }
   const tm = e.target.closest('[data-team]');
   if (tm) return teamSheet((state.follows || [])[+tm.dataset.team]);
   if (e.target.closest('[data-follow-new]')) return followTeamSheet();

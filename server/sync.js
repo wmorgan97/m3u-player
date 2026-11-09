@@ -167,7 +167,7 @@ export function mergeGprefs(a0, b) {
 
 // Preferences that follow the viewer (per profile): { <name>: { v, at } }, newest edit per name wins. Only known names
 // with a plain value: "hideScores" (Sports shows "Live" / "Full time" instead of scores).
-const PREFS = { hideScores: v => typeof v === 'boolean' };
+const PREFS = { hideScores: v => typeof v === 'boolean', sportsRegion: v => ['auto', 'uk', 'us', 'ukus', 'english', 'all'].includes(v) };
 export function mergePrefs(a, b) {
   const out = { ...(a && typeof a === 'object' ? a : {}) };
   for (const [k, e] of Object.entries(b || {})) {

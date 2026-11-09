@@ -434,6 +434,25 @@ export function liveSportChannelsFor(f, byHour, now = Date.now()) {
     .map(({ id, name, start, end, title, desc, live }) => ({ id, name, start, end, title, desc: (desc || '').slice(0, 300), live: !!live, ev: 'sportlive', tour: k?.label || f.comp || '' }));
 }
 
+/** "Find a channel": a live (or starting within 15 minutes) individual-sport fixture nothing confident matched. Every programme on
+ *  air now in that sport, whatever its title says: dedicated sport channels first, then others. [{ …, ev: 'candidate' }]. */
+export function findChannelsFor(f, byHour, now = Date.now()) {
+  if (f.home || !['tennis', 'golf', 'f1', 'ufc', 'cricket', 'rugby', 'darts', 'snooker'].includes(f.sport)) return [];
+  if (!(f.status === 'live' || (f.status === 'scheduled' && f.start <= now + 15 * MIN && f.end > now))) return [];
+  const seen = new Set(), out = [];
+  const other = f.sport === 'tennis' ? (f.comp === 'ATP' ? /\bwta\b|women/ : f.comp === 'WTA' ? /\batp\b|\bmen s\b/ : null) : null;
+  for (const p of byHour.get(Math.floor(now / HOUR)) || []) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    if (p.start > now + 15 * MIN || p.end <= now || p.sport !== f.sport || NO_EVENT.test(p.title) || NOT_LIVE.test(p.t) || (other && other.test(p.t))) continue;
+    out.push({ ...p, own: dedicatedSport(p.name) === f.sport });
+  }
+  const best = new Map();
+  for (const p of out) { const b = best.get(p.id); if (!b || (p.live && !b.live)) best.set(p.id, p); }
+  return [...best.values()].sort((a, b) => (ukDedicated(b.name) - ukDedicated(a.name)) || (UK_CH.test(b.name) - UK_CH.test(a.name)) || (b.own - a.own) || (b.live - a.live)).slice(0, 20)
+    .map(({ id, name, start, end, title, desc, live }) => ({ id, name, start, end, title, desc: (desc || '').slice(0, 300), live: !!live, ev: 'candidate', tour: f.comp || '' }));
+}
+
 const F1_SESSION = { 'Practice 1': /practice 1|\bfp1\b|first practice/, 'Practice 2': /practice 2|\bfp2\b|second practice/, 'Practice 3': /practice 3|\bfp3\b|third practice/,
   Qualifying: /(?<!sprint )qualifying|\bqualy\b/, 'Sprint Qualifying': /sprint (?:qualifying|shootout)/, Sprint: /\bsprint\b(?! (?:qualifying|shootout))/, Race: /\brace\b|grand prix(?!.*(?:practice|qualifying|sprint))/ };
 
@@ -543,6 +562,7 @@ export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () 
     for (const c of clubChannelsFor(f, clubs, progsOf, now)) if (!l.some(x => x.id === c.id)) l.push(c);
     if (!l.length) l.push(...tournamentChannelsFor(f, byHour, now));
     if (!l.length) l.push(...liveSportChannelsFor(f, byHour, now));
+    if (!l.length || l.every(x => x.ev === 'sportlive')) for (const c of findChannelsFor(f, byHour, now)) if (!l.some(x => x.id === c.id)) l.push(c);   // the rest showing the sport now
     if (l.length) out[f.id] = l;
   }
   return out;
@@ -550,7 +570,7 @@ export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () 
 
 /** How sure "where to watch" is, best first: a programme naming both teams tagged live; one on air (not tagged); the
  *  club's own channel confirmed by its guide; a club channel by name only (the app's guess, no guide entry). */
-export const EVIDENCE = { live: 3, listed: 2, event: 2, club: 1, tournament: 0, sportlive: 0, likely: 0 };
+export const EVIDENCE = { live: 3, listed: 2, event: 2, club: 1, tournament: 0, sportlive: 0, candidate: 0, likely: 0 };
 
 /** Soonest first; at the same time, the bigger competition first. */
 export function sortFixtures(list) {
@@ -660,6 +680,22 @@ export function nameDate(name) {
 }
 const dateNear = (md, t) => [-DAY_MS, 0, DAY_MS].some(d => { const x = new Date(t + d); return x.getUTCMonth() === md[0] && x.getUTCDate() === md[1]; });
 const DAY_MS = 24 * HOUR;
+/** Event / league-pass channels among a playlist's live channels, per group: { chans, groups: { group: count } }. Independent of the
+ *  TV guide, the sports-country setting and the Sports channel cache: they are matched by their own names. keep(c) decides
+ *  visibility (hidden / locked groups). */
+export function collectEventChannels(channels, keep = () => true) {
+  const okGroup = new Map(), chans = [], groups = {};
+  for (const c of channels || []) {
+    const g = c.group || '';
+    let ev = okGroup.get(g);
+    if (ev === undefined) okGroup.set(g, ev = isEventGroup(g));
+    if (!ev || (c.kind && c.kind !== 'live') || !keep(c)) continue;
+    chans.push(c); groups[g] = (groups[g] || 0) + 1;
+  }
+  return { chans, groups };
+}
+/** A signature of what decides which channels a playlist shows (hidden / locked groups, unlock state): cached lists are keyed on it. */
+export const visibilitySig = (p, unlocked) => `${(p?.hiddenGroups || []).join('\u0001')}|${(p?.lockedGroups || []).join('\u0001')}|${unlocked ? 1 : 0}`;
 /** Event channels whose name is this fixture: [{ channel, how: 'id' | 'name' }], an exact feed-id match first. */
 export function eventChannelsFor(f, chans) {
   if (!chans?.length) return [];

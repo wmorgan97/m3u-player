@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normaliseEspn, fixtureTitle, isOn, foldName, teamVariants, titleHasTeams, followMatches, programmeIndex, channelsFor, matchChannels, sortFixtures, clubIndex, clubChannelsFor, eventChannelsFor, nameDate, isEventGroup,
+import { collectEventChannels, visibilitySig, normaliseEspn, fixtureTitle, isOn, foldName, teamVariants, titleHasTeams, followMatches, programmeIndex, channelsFor, matchChannels, sortFixtures, clubIndex, clubChannelsFor, eventChannelsFor, nameDate, isEventGroup,
   tournamentKey, titleNamesTournament, liveSportChannelsFor, dedicatedSport, teamChannelFor, teamChannelIndex, isTeamChannelGroup, fixtureForProgramme, dedupeFollows, followTeamKey } from '../js/fixtures.js';
 
 // Trimmed from ESPN's scoreboard replies of 1 Nov 2026 (site.api.espn.com/apis/site/v2/sports/…/scoreboard).
@@ -441,5 +441,43 @@ test('live score, no names, no tournament in the title: the dedicated sport chan
   assert.equal(dedicatedSport('UK: Sky Sports Main Event'), null);
   assert.equal(dedicatedSport('UK: Sky Sports Golf'), 'golf');
   // not live: no guess
-  assert.deepEqual(matchChannels([{ ...f, status: 'scheduled' }], programmeIndex(guide, NOW), undefined, undefined, NOW)['g1'] || [], []);
+  assert.deepEqual(matchChannels([{ ...f, status: 'scheduled', start: NOW + 2 * 3600_000, end: NOW + 5 * 3600_000 }], programmeIndex(guide, NOW), undefined, undefined, NOW)['g1'] || [], []);
+});
+
+test('find a channel: a live fixture nothing confident matched lists every channel showing the sport now (no names needed), never none', () => {
+  const f = { id: 'c1', sport: 'tennis', comp: 'ATP', title: 'Unlisted Open', start: Zt(D + '20:00Z'), end: Zt(D + '23:00Z'), status: 'live' };
+  const guide = [L('a', 'UK: Sky Sports Tennis', 'Tennis Highlights', D + '19:00Z', D + '23:00Z'), L('b', 'Tennis Channel', 'Tennis', D + '19:00Z', D + '23:00Z'),
+    L('c', 'UK: Sky Sports Mix', 'Tennis', D + '19:00Z', D + '23:00Z'), L('d', 'UK: Sky Sports Golf', 'Golf', D + '19:00Z', D + '23:00Z'), L('e', 'WTA Only', 'WTA Live Tennis', D + '19:00Z', D + '23:00Z')];
+  const got = matchChannels([f], programmeIndex(guide, NOW), undefined, undefined, NOW)['c1'];
+  assert.deepEqual(got.map(c => c.id).sort(), ['b', 'c'].sort());   // not golf, not the WTA listing for an ATP match, not highlights
+  assert.ok(got.every(c => c.ev === 'candidate' || c.ev === 'sportlive'));
+  // starting in 10 minutes also counts; in an hour does not
+  assert.ok((matchChannels([{ ...f, status: 'scheduled', start: NOW + 10 * 60_000, end: NOW + 3 * 3600_000 }], programmeIndex(guide, NOW), undefined, undefined, NOW)['c1'] || []).length);
+  assert.equal(matchChannels([{ ...f, status: 'scheduled', start: NOW + 3600_000, end: NOW + 4 * 3600_000 }], programmeIndex(guide, NOW), undefined, undefined, NOW)['c1'], undefined);
+});
+
+// ---------- NBA League Pass (iPhone, 9 Nov 2026): every NBA game said "Not on your channels" ----------
+test('league pass: event channels are collected from the channel list alone (no guide, any region, hidden-then-shown), and each game finds its channel', () => {
+  const lp = '🏀 NBA League Pass';
+  const chans = ['76ers @ Bulls', '76ers @ Bulls (Backup)', 'Nets @ Mavericks (Backup)', 'Jazz @ Timberwolves', 'Celtics @ Bucks', 'Pelicans @ Clippers', 'Heat @ Kings', 'Lakers @ Pistons']
+    .map(name => ({ name, group: lp, kind: 'live', url: `http://x/${name}`, tvgId: '' })).concat([{ name: 'UK: Sky Sports Tennis', group: 'UK| Sports', kind: 'live', url: 'http://x/sky' }, { name: 'Some Movie', group: lp, kind: 'movie', url: 'http://x/m' }]);
+  const r = collectEventChannels(chans);
+  assert.equal(r.chans.length, 8);
+  assert.deepEqual(r.groups, { [lp]: 8 });
+  assert.equal(collectEventChannels(chans, c => false).chans.length, 0);   // a hidden group is respected...
+  assert.equal(collectEventChannels(chans, c => true).chans.length, 8);   // ...and shows again at once (nothing cached)
+  const t = (id, h, a, hn, an) => ({ id, sport: 'nba', comp: 'NBA', start: Date.UTC(2026, 10, 8, 23), end: Date.UTC(2026, 10, 9, 2), status: 'live', home: { name: h, short: hn, nick: hn }, away: { name: a, short: an, nick: an } });
+  const games = [t('1', 'Chicago Bulls', 'Philadelphia 76ers', 'Bulls', '76ers'), t('2', 'Dallas Mavericks', 'Brooklyn Nets', 'Mavericks', 'Nets'), t('3', 'Minnesota Timberwolves', 'Utah Jazz', 'Timberwolves', 'Jazz'),
+    t('4', 'Detroit Pistons', 'Los Angeles Lakers', 'Pistons', 'Lakers')];
+  for (const g of games) assert.ok(eventChannelsFor(g, r.chans).length >= 1, g.home.name);
+  assert.equal(eventChannelsFor(games[0], r.chans)[0].channel.name, '76ers @ Bulls');
+});
+test('visibility signature: hidden / locked groups changing invalidates cached channel lists', () => {
+  const p = { hiddenGroups: [], lockedGroups: [] };
+  const a = visibilitySig(p, false);
+  p.hiddenGroups = ['🏀 NBA League Pass'];
+  assert.notEqual(visibilitySig(p, false), a);
+  p.hiddenGroups = [];
+  assert.equal(visibilitySig(p, false), a);
+  assert.notEqual(visibilitySig(p, true), a);
 });
