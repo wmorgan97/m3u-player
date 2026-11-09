@@ -10,7 +10,7 @@ export const REGIONS = [
   { id: 'ukus', label: 'UK + USA' }, { id: 'english', label: 'English-speaking' }, { id: 'all', label: 'All countries' },
 ];
 export const REGION_IDS = REGIONS.map(r => r.id);
-export const normRegion = v => (REGION_IDS.includes(v) ? v : 'uk');
+export const normRegion = v => (REGION_IDS.includes(v) ? v : 'auto');
 export const regionLabel = v => REGIONS.find(r => r.id === v)?.label || 'UK & Ireland';
 
 const TAG = '(?:^|[\\s|:·\\-–\\[(/])';
@@ -47,13 +47,16 @@ export function regionOk(c, pref = 'uk') {
   if (pref === 'english') return true;
   return OK[pref].includes(r.country);
 }
-/** Lower is better: the device's own country first (UK before US for en-GB), foreign last. */
-export function regionRank(c, locale = (typeof navigator !== 'undefined' && navigator.language) || 'en-GB') {
+/** The hard ordering rule, for every sport and tier (lower first): UK & Ireland > your other chosen regions > other English-speaking >
+ *  foreign-language (always last; only listed under All). A UK channel beats a higher-evidence foreign one. */
+export function regionRank(c, pref = 'uk') {
   const r = channelRegion(c);
   if (r.foreign) return 9;
-  const home = /-(?:us|ca)$/i.test(locale) ? 'us' : /-au$/i.test(locale) ? 'au' : /-ie$/i.test(locale) ? 'ie' : 'uk';
-  return r.country === home ? 0 : r.country === 'uk' || r.country === 'ie' ? 1 : r.country ? 2 : 3;
+  if (r.country === 'uk' || r.country === 'ie') return 0;
+  return normRegion(pref) !== 'all' && OK[normRegion(pref)]?.includes(r.country) ? 1 : 2;
 }
+/** Stable sort by regionRank (the order within a region is kept: evidence, live, quality). get(x) -> the channel. */
+export const ukFirst = (list, pref = 'uk', get = x => x) => list.map((x, i) => [x, i, regionRank(get(x), pref)]).sort((a, b) => a[2] - b[2] || a[1] - b[1]).map(e => e[0]);
 
 // A programme title in a language the viewer doesn't read: stop words and sport words of the usual foreign feeds.
 const FOREIGN_WORDS = new Set(('tenis turniej finale finale kosarka kosarkarski kosarkaski koszykowka pilka nozna fotbal fotbalu hokej lyziarstvo sport zivo uzivo uzivo prijenos prenos izravno emisija ' +

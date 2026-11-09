@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectEventChannels, visibilitySig, normaliseEspn, fixtureTitle, isOn, foldName, teamVariants, titleHasTeams, followMatches, programmeIndex, channelsFor, matchChannels, sortFixtures, clubIndex, clubChannelsFor, eventChannelsFor, nameDate, isEventGroup,
+import { titleSport, sameSport, sameCityConflict, collectEventChannels, visibilitySig, normaliseEspn, fixtureTitle, isOn, foldName, teamVariants, titleHasTeams, followMatches, programmeIndex, channelsFor, matchChannels, sortFixtures, clubIndex, clubChannelsFor, eventChannelsFor, nameDate, isEventGroup,
   tournamentKey, titleNamesTournament, liveSportChannelsFor, dedicatedSport, teamChannelFor, teamChannelIndex, isTeamChannelGroup, fixtureForProgramme, dedupeFollows, followTeamKey } from '../js/fixtures.js';
 
 // Trimmed from ESPN's scoreboard replies of 1 Nov 2026 (site.api.espn.com/apis/site/v2/sports/…/scoreboard).
@@ -480,4 +480,80 @@ test('visibility signature: hidden / locked groups changing invalidates cached c
   p.hiddenGroups = [];
   assert.equal(visibilitySig(p, false), a);
   assert.notEqual(visibilitySig(p, true), a);
+});
+
+// ---------- same-city teams (Shield: 'Atlanta Hawks v Lakers' showed 'NBA · Los Angeles Clippers') ----------
+test('same-city teams: a channel naming the other team, or only the city, is never this fixture\'s team channel', () => {
+  const tm = (name, nick) => ({ name, short: nick, nick });
+  const fx = (sport, h, a) => ({ id: `${sport}:1`, sport, comp: sport.toUpperCase(), start: 1e12, end: 1e12 + 3 * 3600_000, status: 'scheduled', home: h, away: a });
+  const pairs = [
+    ['nba', tm('Atlanta Hawks', 'Hawks'), tm('Los Angeles Lakers', 'Lakers'), 'NBA · Los Angeles Clippers', 'Lakers'],
+    ['nba', tm('Los Angeles Clippers', 'Clippers'), tm('Atlanta Hawks', 'Hawks'), 'NBA · Los Angeles Lakers', 'Clippers'],
+    ['nfl', tm('Los Angeles Rams', 'Rams'), tm('Miami Dolphins', 'Dolphins'), 'NFL · Los Angeles Chargers', 'Rams'],
+    ['nfl', tm('New York Giants', 'Giants'), tm('Dallas Cowboys', 'Cowboys'), 'NFL · New York Jets', 'Giants'],
+    ['nhl', tm('New York Rangers', 'Rangers'), tm('Boston Bruins', 'Bruins'), 'NHL · New York Islanders', 'Rangers'],
+    ['nhl', tm('New Jersey Devils', 'Devils'), tm('Boston Bruins', 'Bruins'), 'NHL · New York Rangers', 'Devils'],
+    ['mlb', tm('Los Angeles Dodgers', 'Dodgers'), tm('San Diego Padres', 'Padres'), 'MLB · Los Angeles Angels', 'Dodgers'],
+    ['mlb', tm('Chicago Cubs', 'Cubs'), tm('St. Louis Cardinals', 'Cardinals'), 'MLB · Chicago White Sox', 'Cubs'],
+    ['nba', tm('New York Knicks', 'Knicks'), tm('Boston Celtics', 'Celtics'), 'NBA · Brooklyn Nets', 'Knicks'],
+    ['nba', tm('Brooklyn Nets', 'Nets'), tm('Boston Celtics', 'Celtics'), 'NBA · New York Knicks', 'Nets'],
+  ];
+  for (const [sport, h, a, wrong, right] of pairs) {
+    const f = fx(sport, h, a), mine = [h, a].find(t => t.nick === right);
+    assert.ok(sameCityConflict(wrong, f), `${wrong} for ${h.name} v ${a.name}`);
+    assert.ok(!sameCityConflict(`NBA · ${mine.name}`, f), `${mine.name} is fine`);
+    assert.equal(teamChannelFor(f, [{ name: wrong, group: 'US| TEAMS', url: 'w' }]), null, `team channel ${wrong}`);
+    assert.equal(teamChannelFor(f, [{ name: wrong, group: 'US| TEAMS', url: 'w' }, { name: mine.name, group: 'US| TEAMS', url: 'r' }])?.channel.url, 'r');
+  }
+  // the city alone is ambiguous in a two-team city
+  assert.ok(sameCityConflict('NBA · Los Angeles', fx('nba', tm('Atlanta Hawks', 'Hawks'), tm('Los Angeles Lakers', 'Lakers'))));
+  // a real match between the two same-city teams is fine
+  assert.ok(!sameCityConflict('Lakers @ Clippers', fx('nba', tm('Los Angeles Clippers', 'Clippers'), tm('Los Angeles Lakers', 'Lakers'))));
+});
+
+// ---------- UK first, for every sport and tier, whatever the order the candidates arrive in ----------
+test('UK-first ordering: a UK channel beats a foreign one for tennis, football, NBA, F1, golf and UFC, in any input order', () => {
+  const H = 3600_000, t0 = Date.UTC(2026, 10, 8, 20, 0), now = t0 + 10 * 60_000, S = (a, b) => ({ start: t0 - H + a * H, end: t0 + b * H });
+  const prog = (id, name, title, desc = '') => ({ id, name, title, desc, start: t0 - H, end: t0 + 3 * H });
+  const tm = (name, nick) => ({ name, short: nick, nick });
+  const cases = [
+    ['tennis', { id: 't', sport: 'tennis', comp: 'WTA', title: 'WTA Finals Indian Wells', start: t0, end: t0 + 3 * H, status: 'live' },
+      [prog('uk', 'UK: Sky Sports Tennis', 'Live Tennis: WTA Finals 2026'), prog('ca', 'CA: TSN 2', 'Live: WTA Finals Indian Wells'), prog('xx', 'PL| Canal+ Sport 2', 'Tenis: WTA Finals Indian Wells'), prog('au', 'AU: Stan Sport', 'WTA Finals Indian Wells')]],
+    ['football', { id: 'f', sport: 'football', comp: 'Premier League', start: t0, end: t0 + 2 * H, status: 'live', home: tm('Arsenal', 'Arsenal'), away: tm('Chelsea', 'Chelsea') },
+      [prog('uk', 'UK: Sky Sports Main Event', 'Arsenal v Chelsea'), prog('es', 'ES: Movistar LaLiga', 'Arsenal v Chelsea'), prog('us', 'US: ESPN 2', 'Arsenal v Chelsea Live'), prog('hr', 'HR: SPORT KLUB 1', 'Arsenal - Chelsea')]],
+    ['nba', { id: 'n', sport: 'nba', comp: 'NBA', start: t0, end: t0 + 3 * H, status: 'live', home: tm('Atlanta Hawks', 'Hawks'), away: tm('Los Angeles Lakers', 'Lakers') },
+      [prog('uk', 'UK: Sky Sports NBA', 'NBA: Lakers at Hawks'), prog('us', 'US: ESPN', 'Lakers at Hawks Live'), prog('pl', 'PL| Canal+ Sport 3', 'NBA: Lakers - Hawks')]],
+    ['f1', { id: 'r', sport: 'f1', comp: 'F1', title: 'São Paulo Grand Prix', session: 'Qualifying', start: t0, end: t0 + 1.25 * H, status: 'live' },
+      [prog('uk', 'UK: Sky Sports F1', 'Formula 1: Sao Paulo Grand Prix Qualifying'), prog('it', 'IT: Sky Sport F1', 'Formula 1 Sao Paulo Grand Prix Qualifying'), prog('us', 'US: ESPN 2', 'Formula 1 Sao Paulo Grand Prix Qualifying')]],
+    ['golf', { id: 'g', sport: 'golf', comp: 'PGA Tour', title: 'World Wide Technology Championship', session: 'Round 4', start: t0, end: t0 + 12 * H, allDay: true, status: 'live' },
+      [prog('uk', 'UK: Sky Sports Golf', 'Live PGA Tour Golf: World Wide Technology Championship'), prog('us', 'US: Golf Channel', 'Live PGA Tour Golf: World Wide Technology Championship'), prog('se', 'SE| Viaplay Golf', 'Live PGA Tour Golf: World Wide Technology Championship')]],
+    ['ufc', { id: 'u', sport: 'ufc', comp: 'UFC', title: 'UFC 333: Volkanovski vs Evloev', start: t0, end: t0 + 5 * H, status: 'live' },
+      [prog('uk', 'UK: TNT Sports Box Office', 'Live UFC 333: Volkanovski v Evloev'), prog('us', 'US: ESPN+ PPV', 'Live UFC 333 Volkanovski vs Evloev'), prog('br', 'BR| Combate', 'UFC 333: Volkanovski x Evloev ao vivo')]],
+  ];
+  const perms = a => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map(p => [x, ...p])));
+  for (const [sport, f, progs] of cases) for (const order of perms(progs)) {
+    const got = matchChannels([f], programmeIndex(order, now), undefined, undefined, now)[f.id] || [];
+    assert.ok(got.length >= 1, `${sport}: matched something`);
+    assert.equal(got[0].id, 'uk', `${sport}: UK first in order ${order.map(p => p.id)} -> ${got.map(c => c.id)}`);
+    const foreign = got.findIndex(c => ['xx', 'es', 'hr', 'pl', 'it', 'se', 'br'].includes(c.id));
+    if (foreign >= 0) assert.equal(foreign, got.length - Math.max(1, got.filter(c => ['xx', 'es', 'hr', 'pl', 'it', 'se', 'br'].includes(c.id)).length), `${sport}: foreign last`);
+  }
+});
+
+// ---------- sport words in other languages (Barcelona the basketball club is not the football club) ----------
+test('multilingual sport words: Euroleague basketball is never football or tennis; NBA listings in Spanish stay NBA', () => {
+  const tm = (name, nick) => ({ name, short: nick, nick });
+  const football = { id: 'fb', sport: 'football', comp: 'LaLiga', start: Date.UTC(2026, 10, 8, 20), end: Date.UTC(2026, 10, 8, 22), status: 'live', home: tm('Barcelona', 'Barcelona'), away: tm('Hapoel Tel Aviv', 'Hapoel Tel Aviv') };
+  const now = football.start + 10 * 60_000;
+  const prog = (id, name, title) => ({ id, name, title, desc: '', start: football.start - 3600_000, end: football.end });
+  const byHour = programmeIndex([prog('hr', 'HR: SPORT KLUB 5', 'Košarka - Euroleague: Hapoel Tel Aviv - Barcelona'), prog('es', 'ES: Movistar Deportes', 'Baloncesto: Hapoel Tel Aviv - Barcelona'),
+    prog('ok', 'UK: Sky Sports Football', 'Barcelona v Hapoel Tel Aviv'), prog('it', 'IT: Sky Sport', 'Pallacanestro: Hapoel Tel Aviv - Barcelona')], now);
+  assert.deepEqual(matchChannels([football], byHour, undefined, undefined, now)[football.id].map(c => c.id), ['ok']);
+  const nba = { id: 'nb', sport: 'nba', comp: 'NBA', start: football.start, end: football.end, status: 'live', home: tm('Atlanta Hawks', 'Hawks'), away: tm('Los Angeles Lakers', 'Lakers') };
+  const nb = programmeIndex([prog('es', 'ES: Movistar Deportes', 'Baloncesto NBA: Lakers - Hawks'), prog('fb', 'UK: Sky Sports Football', 'Lakers v Hawks')], now);
+  assert.ok(matchChannels([nba], nb, undefined, undefined, now)[nba.id].some(c => c.id === 'es'));
+  for (const [t, sp] of [['Košarka - Euroleague: X - Y', 'basketball'], ['Canal+ Sport 2 Tenis: Turniej WTA Finals', 'tennis'], ['Fútbol: Barcelona - Sevilla', 'football'], ['Pallacanestro: Milano - Barcelona', 'basketball'], ['Hokej: Sparta - Slavia', 'hockey']]) assert.equal(titleSport(t), sp, t);
+  assert.ok(sameSport('nba', 'basketball') && !sameSport('football', 'basketball') && sameSport(null, 'tennis'));
+  // event channels named after a game: the basketball one is not the football fixture's
+  assert.equal(eventChannelsFor(football, [{ name: 'Košarka: Barcelona - Hapoel Tel Aviv', group: 'EU| Events', url: 'x' }]).length, 0);
 });

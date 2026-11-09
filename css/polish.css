@@ -1517,3 +1517,62 @@ body:has(.mg-sheet:not([hidden])) .toast { top: auto; bottom: calc(var(--safe-bo
 @media (prefers-reduced-motion: reduce) { .mg-sw, .mg-sw::after, .mg-seg button, .mg-t { transition: none; } }
 .chip-manage { justify-content: flex-start; }
 .mg.reordering .mg-opts { display: none; }
+
+/* ---------- Sports hub polish: cards that fit the phone, wrapped channel chips, aligned scores, no clipped text ---------- */
+:root { --sp-card-w: min(86vw, 340px); }
+.sports .hub-head { align-items: baseline; }
+.sports .hub-head h2 { font-size: 24px; font-weight: 650; line-height: 1.2; }
+.sports .hub-head .hub-links .link { padding: 0; line-height: 1.2; }
+.sp-fxl-row, .sp-team-row { scroll-snap-type: x mandatory; scroll-padding-left: 16px; align-items: stretch; }
+.sp-fxl-row::after, .sp-team-row::after { content: ''; flex: none; width: 1px; }   /* the right gutter, as wide as the left, in a scroller */
+.sp-fxl { width: var(--sp-card-w); gap: 8px; }
+.sp-team { width: min(78vw, 300px); min-height: 96px; gap: 4px; }
+.sp-team b { font-size: 17px; }
+.sp-team-title { font-size: 14px; }
+.sp-team-when, .sp-team > .muted { font-size: 13px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sp-skel-line { display: block; height: 12px; width: 82%; border-radius: 6px; margin-top: 4px; background: linear-gradient(90deg, var(--surface-2) 25%, color-mix(in srgb, var(--surface-2) 55%, var(--text) 8%) 50%, var(--surface-2) 75%); background-size: 200% 100%; animation: sp-shimmer 1.3s linear infinite; }
+.sp-skel-line.short { width: 55%; }
+@keyframes sp-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .sp-skel-line { animation: none; } }
+/* names, flags, scores: one row height, scores in a right-hand column */
+.sp-fx-team { min-height: 24px; }
+.sp-flag, .sp-crest { width: 20px; height: 20px; border-radius: 50%; }
+.sp-crest.sp-badge { border-radius: 6px; }
+.sp-fx-team > span.sp-flag { flex: none; }
+.sp-fx-team b, .sp-sets { font-variant-numeric: tabular-nums; }
+.sp-sets { margin-left: auto; }
+.sp-sets i { color: color-mix(in srgb, var(--muted) 85%, transparent); }
+.sp-sets i.won { color: var(--text); }
+.sp-seed { font-size: 11px; margin-left: 4px; font-weight: 500; color: var(--muted); vertical-align: 1px; }
+.sp-fxl-teams { gap: 4px; }
+.sp-fxl-teams > .sp-fx-team:first-child { font-weight: 650; }
+.sp-fx-sub { font-size: 13px; line-height: 1.3; min-height: 0; }
+.sp-fx-sub > span:not(.sp-crest) { overflow: hidden; text-overflow: ellipsis; }   /* only the subtitle ellipsises, on one line */
+/* where it is: a chip that wraps (never cut mid-word), channel bold, programme secondary on the second line */
+.sp-fxl-ch { white-space: normal; overflow: visible; font-size: 13px; line-height: 1.3; margin-top: auto; }
+.sp-chip { display: inline-flex; align-items: flex-start; gap: 6px; max-width: 100%; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }
+.sp-chip .sp-pi { flex: none; width: 12px; height: 12px; margin-top: 3px; color: var(--accent); fill: currentColor; }
+.sp-chip-t { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word; }
+.sp-chip .sp-lead { color: var(--muted); }
+.sp-chip b { font-weight: 650; }
+.sp-chip .sp-prog { color: var(--muted); }
+.sp-fxl-ch .sp-chip .sp-prog { display: block; }
+.sp-chip .sp-prog::before { content: ' · '; white-space: pre; }
+.sp-fxl-ch .sp-chip .sp-prog::before { content: none; }
+.sp-fx-meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; }
+.sp-fx-meta .sp-chip { display: inline; padding: 0; background: none; border-radius: 0; }
+.sp-fx-meta .sp-chip .sp-pi { display: none; }
+.sports { overflow-x: clip; }
+.sp-fx-meta .sp-chip-t { display: inline; }
+/* bars: a playing stream (the iPhone's floating picture-in-picture window) must not sit on the last rows */
+@media (max-width: 899px) { body.playing #view { padding-bottom: calc(var(--safe-bottom) + 190px) !important; } }
+@media (min-width: 900px) {
+  .sports { max-width: 1100px; margin: 0 auto; }
+  .sp-fxl-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); overflow: visible; scroll-snap-type: none; margin: 0 0 18px; padding: 2px 0 6px; }
+  .sp-fxl { width: auto; }
+  .sp-team-row { flex-wrap: wrap; overflow: visible; }
+  .sp-fxl-row::after, .sp-team-row::after { display: none; }
+}
+
+.sp-nch { margin-left: 8px; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 99px; background: none; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; vertical-align: 1px; }
+.sp-fxl-ch .sp-nch { margin: 6px 0 0; display: inline-block; }

@@ -17,10 +17,10 @@ test('country settings', () => {
   assert.deepEqual([SKY, ESPN, TSN, STAN].map(c => regionOk(c, 'ukus')), [true, true, true, false]);
   assert.deepEqual([SKY, ESPN, STAN].map(c => regionOk(c, 'auto')), [true, true, true]);
   assert.equal(regionOk(STAN, 'english'), true);
-  assert.equal(normRegion('nonsense'), 'uk');
+  assert.equal(normRegion('nonsense'), 'auto');
 });
 test('ranking: the device country first, foreign last', () => {
-  const l = [HR, ESPN, SKY, STAN].sort((a, b) => regionRank(a, 'en-GB') - regionRank(b, 'en-GB'));
+  const l = [HR, ESPN, SKY, STAN].sort((a, b) => regionRank(a, 'ukus') - regionRank(b, 'ukus'));
   assert.deepEqual(l.map(c => c.name), [SKY.name, ESPN.name, STAN.name, HR.name]);
   assert.equal(channelRegion(PL).foreign, true);
 });

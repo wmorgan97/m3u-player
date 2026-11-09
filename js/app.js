@@ -10,6 +10,8 @@ import { matchUpcoming } from './follow.js';
 import { wlKey, wlEntry, watchLaterList, adoptWatchLater } from './watchlater.js';
 import { SPORT_QUERIES, SPORTS, classify, cleanTitle, channelLabel, isNoise, isSportsChannel, isUkChannel, isWomens, wantsWomens, isLiveEvent, otherLanguage, buildSports, groupByDay, bySport, importance } from './sports.js';
 import { regionOk, regionRank, titleForeign, REGIONS, regionLabel, normRegion } from './sportsregion.js';
+import { regionalChannelsFor, groupChannels, qualityTag } from './rsn.js';
+import { rememberPick, applyPick, touch as touchPick, expire as expirePicks, mergeFixmap, channelKey } from './fixmap.js';
 import { collectEventChannels, visibilitySig, fixtureTitle, isOn as fxIsOn, followMatches, teamChannelFor, isTeamChannelGroup, isEventGroup, eventChannelsFor, namesPerson, fixtureForProgramme, dedupeFollows } from './fixtures.js';
 import { foldName, letterOf, orderGroups, bulkHidden, changedCount, moveName, newGroupsToHide } from './groups.js';
 import { $, esc, icon, toast, sheet, closeSheet, menu, confirmDialog, formSheet } from './ui.js';
@@ -318,7 +320,7 @@ const syncApi = (path = 'sync') => { let u = serverApi(path); const id = deviceP
 let syncing = null, syncAgain = false;
 const syncBody = () => JSON.stringify({
   favorites: state.favorites, favAt: syncMeta.favAt, recents: state.recents, recReset: syncMeta.recReset, progress: state.progress, sources: localSources(), reminders: localReminders(), follows: localFollows(), watchlater: state.watchlater || {}, hidden: localHidden(), gprefs: localGprefs(),
-  ...(state.settings.hideScoresAt || state.settings.sportsRegionAt ? { prefs: { ...(state.settings.hideScoresAt ? { hideScores: { v: !!state.settings.hideScores, at: state.settings.hideScoresAt } } : {}), ...(state.settings.sportsRegionAt ? { sportsRegion: { v: sportsMode(), at: state.settings.sportsRegionAt } } : {}) } } : {}),
+  ...(state.settings.hideScoresAt || state.settings.sportsRegionAt || state.settings.fixmapAt ? { prefs: { ...(state.settings.hideScoresAt ? { hideScores: { v: !!state.settings.hideScores, at: state.settings.hideScoresAt } } : {}), ...(state.settings.sportsRegionAt ? { sportsRegion: { v: sportsMode(), at: state.settings.sportsRegionAt } } : {}), ...(state.settings.fixmapAt ? { fixmap: { v: state.settings.fixmap || {}, at: state.settings.fixmapAt } } : {}) } } : {}),
   ...(Object.keys(state.profiles || {}).length ? { profiles: state.profiles } : {}) });
 async function syncNow() {
   if (!canSync()) return;
@@ -348,6 +350,8 @@ async function syncNow() {
       if (d.follows) await adoptFollows(d.follows);
       const hs = d.prefs?.hideScores;   // Hide scores, set on another device (newest edit wins)
       if (hs && hs.at > (state.settings.hideScoresAt || 0)) { state.settings.hideScores = !!hs.v; state.settings.hideScoresAt = hs.at; db.set('settings', state.settings).catch(() => {}); changed = true; renderSportsSoon(); }
+      const fm = d.prefs?.fixmap;   // learned channel picks from the other devices: merged per item
+      if (fm?.v && typeof fm.v === 'object') { const merged = mergeFixmap(state.settings.fixmap, fm.v); if (JSON.stringify(merged) !== JSON.stringify(state.settings.fixmap || {})) { state.settings.fixmap = merged; state.settings.fixmapAt = Math.max(state.settings.fixmapAt || 0, fm.at || 0); db.set('settings', state.settings).catch(() => {}); fxHub.on = new Map(); fxHub.chAt = 0; renderSportsSoon(); } }
       const sr = d.prefs?.sportsRegion;   // Sports channels from, set on another device
       if (sr && sr.at > (state.settings.sportsRegionAt || 0)) { applySportsRegion(sr.v, sr.at); changed = true; }
       widgetSnapshot(); widgetFixtures();
@@ -4346,7 +4350,7 @@ const shortDay = t => { const d = fmtDay(t); return d === 'Today' || d === 'Tomo
 // The channels results are matched to: visible live channels — UK ones (the default), or with "All countries" on,
 // English groups unless you chose every language.
 // "Sports channels from" (Settings per profile, synced as the `sportsRegion` pref): js/sportsregion.js. Older installs: the UK toggle.
-const sportsMode = () => normRegion(state.settings.sportsRegion ?? (state.settings.sportsAll ? 'english' : 'uk'));
+const sportsMode = () => normRegion(state.settings.sportsRegion ?? (state.settings.sportsAll ? 'english' : 'auto'));
 const SPORTS_CANDIDATE = /tv ?guide|\bsports?\b|\bppv\b|\bevents?\b|\bteams?\b|\bclubs?\b|\bepl\b|premier league|sunday ticket|league pass|center ice|mlb\.?tv|\b(?:nfl|nba|wnba|nhl|mlb|mls|ncaa|ufc|f1|wwe|efl|spfl)\b|college|football|soccer|racing|golf|tennis|boxing|darts|cricket|rugby|dazn|espn|bein|eurosport|tnt|sky ?sports/i;
 function sportsChannels(p) {
   const all = m3uKinds(p)?.live || p.channels, mode = sportsMode();
@@ -4551,16 +4555,42 @@ async function loadFixtureChannels(force = false) {
     // Best evidence first: a main broadcaster's slot naming both teams (tagged live, then just on air); an event channel
     // named after the game, more so when its guide agrees; the club's channel confirmed by its guide; (the app's guess at
     // a club channel comes later, in fxItem).
+    // US regional sports networks and team channels ("Spectrum Lakers", "NBC Sports Chicago"): by team identity, never the city alone.
+    const rsnChans = sportsSources().flatMap(p => sportsChannels(p));
+    if (rsnChans.length) for (const f of fxHub.list || []) {
+      if (f.status === 'final' || f.status === 'postponed' || f.start > Date.now() + 3 * DAY || !f.home) continue;
+      const found = regionalChannelsFor(f, rsnChans.filter(c => !isEventGroup(c.group)));
+      if (!found.length) continue;
+      const out = on.get(f.id) || [];
+      for (const { channel, side, label } of found) if (!out.some(x => x.channel.url === channel.url)) out.push({ channel, prog: [f.start, f.end, fixtureTitle(f), channel.name], live: false, ev: 'regional', side, label });
+      on.set(f.id, out);
+    }
     const score = x => {
       const main = !isEventGroup(x.channel.group);
       if (main && x.ev === 'live') return 50;
       if (main && x.ev === 'listed') return 40;
       if (x.ev === 'club') return 20;
+      if (x.ev === 'regional') return 26;
       if (x.ev === 'tournament' || x.ev === 'sportlive') return 25;
       if (x.ev === 'candidate') return 22;
       return 30 + (x.named && x.ev !== 'event' ? 5 : 0) + (x.how === 'id' ? 3 : 0) + (x.ev === 'live' ? 1 : 0);
     };
-    for (const l of on.values()) l.sort((a, b) => score(b) - score(a) || (regionRank(a.channel) - regionRank(b.channel)) || sportsPrefer(b.channel) - sportsPrefer(a.channel));
+    const pref = sportsMode();
+    // UK (and Irish) channels first for every sport and tier, then your other regions, other English, foreign last; evidence within.
+    for (const l of on.values()) l.sort((a, b) => (regionRank(a.channel, pref) - regionRank(b.channel, pref)) || score(b) - score(a) || sportsPrefer(b.channel) - sportsPrefer(a.channel));
+    // Channels you picked before for this sport + tournament (or team) rank above every heuristic.
+    const picks = expirePicks(state.settings.fixmap);
+    const decisions = [];
+    for (const f of fxHub.list || []) {
+      const l = on.get(f.id);
+      if (!l?.length) continue;
+      const r = applyPick(l, picks, f);
+      if (r.hit) { on.set(f.id, r.list); state.settings.fixmap = touchPick(state.settings.fixmap, f); }
+      const best = on.get(f.id)[0];
+      decisions.push(`${fixtureTitle(f)} [${f.sport}] -> ${best.picked ? 'picked' : best.ev || 'listed'}: ${on.get(f.id).slice(0, 3).map(x => ukChName(x.channel)).join(' | ')}${on.get(f.id).length > 3 ? ` (+${on.get(f.id).length - 3})` : ''}`);
+    }
+    for (const f of fxHub.list || []) if (f.status !== 'final' && f.status !== 'postponed' && f.start < Date.now() + 3 * DAY && !on.get(f.id)?.length) decisions.push(`${fixtureTitle(f)} [${f.sport}] -> none`);
+    if (fxHub.diag) fxHub.diag.decisions = decisions;
     fxHub.on = on; fxHub.chAt = Date.now();
   })().finally(() => { fxHub.chLoading = null; renderSportsSoon(); repaintSportsBells(); widgetSnapshot(); });
   return fxHub.chLoading;
@@ -4634,7 +4664,8 @@ function fxItem(f) {
   }
   const evGroup = !!best && best.ev !== 'club' && (US_PASS.test(best.channel.group || '') || /\bevents?\b/i.test(best.channel.group || ''));
   const alts = (best && (best.ev === 'tournament' || best.ev === 'sportlive' || best.ev === 'candidate') ? (fxHub.on.get(f.id) || []).filter(x => x !== best && (x.ev === best.ev || x.ev === 'candidate')).slice(0, 8).map(x => x.channel) : []);
-  return { f, channel: best?.channel || null, prog: best?.prog || null, live: !!best?.live, ev: best?.ev || null, tour: best?.tour || '', alts, evGroup,
+  const all = fxHub.on.get(f.id) || [];
+  return { f, channel: best?.channel || null, prog: best?.prog || null, live: !!best?.live, ev: best?.ev || null, tour: best?.tour || '', alts, all, evGroup,
     teamCh: !!best && !evGroup && (best.ev === 'club' || isTeamChannelGroup(best.channel.group)), title: fixtureTitle(f), comp: f.comp, sport: f.sport,
     start: f.allDay && best ? best.prog[0] : f.start, rank: f.compRank, main: !!best && !isEventGroup(best.channel.group) };
 }
@@ -4647,12 +4678,12 @@ const teamChLabel = c => channelLabel(c.name).replace(/\s*\/\/.*$/, '').replace(
 const passLabel = g => String(g || '').replace(/[^\p{L}\p{N}&+./' -]+/gu, ' ').replace(/[ᴬ-ᵪᶜ-ᶿ²³¹⁰-₟]+/g, '').replace(/\s+/g, ' ').trim();
 const ukChName = c => channelLabel(c.name).replace(/^\s*(?:uk|gb)\s*[:|\-]\s*/i, '').replace(/\s*\/\/.*$/, '').trim() || c.name;
 // Why this channel: the guide's programme name ("Live on Sky Sports Tennis · WTA Finals: Day 1 Singles"; the tile already has a live marker).
-const fxProg = it => { const t = String(it.prog?.[2] || '').replace(it.f?.status === 'live' ? /^live\s*[:|-]?\s*/i : /^$/, '').trim(); return t ? ` · ${esc(t)}` : ''; };
+const fxProg = it => { const t = String(it.prog?.[2] || '').replace(it.f?.status === 'live' ? /^live\s*[:|-]?\s*/i : /^$/, '').trim(); return t ? `<span class="sp-prog">${esc(t)}</span>` : ''; };
 const fxWhere = it => it.channel && it.evGroup ? `<span class="sp-on">On ${esc(passLabel(it.channel.group) || channelLabel(it.channel.name))}</span>`
   : it.channel
-  ? (it.ev === 'tournament' ? `<span class="sp-likely">Likely on ${esc(ukChName(it.channel))}${fxProg(it)}</span>`
-    : it.ev === 'candidate' ? `<span class="sp-on">Live now · Find a channel</span>`
-    : it.ev === 'sportlive' ? `<span class="sp-on">Live on ${esc(ukChName(it.channel))}${fxProg(it)}</span>`
+  ? (it.ev === 'tournament' ? `<span class="sp-likely sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Likely on </span><b>${esc(ukChName(it.channel))}</b>${fxProg(it)}</span></span>`
+    : it.ev === 'candidate' ? `<span class="sp-on sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Live now · </span><b>Find a channel</b></span></span>`
+    : it.ev === 'sportlive' ? `<span class="sp-on sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Live on </span><b>${esc(ukChName(it.channel))}</b>${fxProg(it)}</span></span>`
     : it.ev === 'likely' ? `<span class="sp-likely">Likely on ${esc(teamChLabel(it.channel))} channel</span>` : `<span class="sp-on">On ${esc(it.teamCh ? `${teamChLabel(it.channel)} channel` : channelLabel(it.channel.name))}</span>`)
   : fxHub.chAt || !it.f ? '<span class="sp-off">Not on your channels</span>' : '';
 const fxLines = (it, live = false) => it.f?.home
@@ -4660,14 +4691,15 @@ const fxLines = (it, live = false) => it.f?.home
      <span class="sp-fx-team">${crest(it.f.away)}<span>${esc(fxName(it.f.away))}</span>${it.f.status !== 'scheduled' && it.f.away.score != null && !hideScores() ? `<b>${esc(it.f.away.score)}</b>` : ''}</span>`
   : it.f ? athLines(it.f, live && !hideScores())
   : `<span class="sp-fx-team sp-fx-one"><span>${esc(it.title)}</span></span>`;
-const fxMeta = it => { const w = fxWhere(it), c = esc([it.comp, it.f?.round].filter(Boolean).join(' · ')); return c && w ? `${c} · ${w}` : c || w; };
+const chsChip = it => it.all?.length > 1 ? `<button type="button" class="sp-nch" data-chs>${it.all.length} channels</button>` : '';
+const fxMeta = it => { const w = fxWhere(it) + chsChip(it), c = esc([it.comp, it.f?.round].filter(Boolean).join(' · ')); return c && w ? `${c} · ${w}` : c || w; };
 
 const spFxLive = (it, k) => {
   const clock = it.f ? (it.f.status === 'live' ? (hideScores() ? 'Live' : it.f.minute || 'Live') : 'Starting') : `until ${fmtTime(it.prog[1])}`;
   return `<li class="sp-fxl${it.channel ? '' : ' off'}${it.f && !it.f.home ? ` sp-fxl-${esc(it.f.sport)}` : ''}" data-live="${k}"${it.channel || hasDetail(it.f) ? ' role="button" tabindex="0"' : ''}>
     <span class="sp-fxl-head"><i class="nc-dot"></i><span>${esc(clock)}</span><span class="muted">${esc(it.comp || channelLabel(it.channel?.name || ''))}</span></span>
     <span class="sp-fxl-teams">${fxLines(it, true)}</span>
-    <span class="sp-fxl-ch">${fxWhere(it)}</span></li>`;
+    <span class="sp-fxl-ch">${fxWhere(it)}${chsChip(it)}</span></li>`;
 };
 const spFxRow = (it, k, attr = 'data-up') => `<li class="sp-row sp-fx${it.channel || hasDetail(it.f) ? '' : ' off'}" ${attr}="${k}"${it.channel || hasDetail(it.f) ? ' role="button" tabindex="0"' : ''}>
     <span class="sp-time">${it.f?.allDay && !it.channel ? '<small>All</small>day' : fmtTime(it.start)}</span>
@@ -4742,6 +4774,34 @@ function renderFixtureSports(body, chipsEl) {
 
 // An F1 session, a tennis day or a UFC card in full: the weekend's sessions (and the running order), the order of play
 // with scores, the fight card (main event first). Watch / Remind for its channel; Follow for the people in it.
+// Several channels show this game: grouped (Best for you / League Pass / Broadcasters / Team & regional / Other countries), each with the
+// programme name, a quality tag, a live marker and why it was chosen. One press plays it and the pick is remembered (synced) for this
+// sport + tournament (or team).
+const fxReason = e => e.picked ? 'You picked this' : e.ev === 'regional' ? e.label || 'Team network' : e.ev === 'tournament' ? 'Tournament name' : e.ev === 'sportlive' ? 'Live now' : e.ev === 'candidate' ? 'Showing this sport now'
+  : e.ev === 'event' ? 'Named after the game' : e.ev === 'club' ? 'Club channel' : e.ev === 'live' ? 'Live now · names both teams' : 'Names both teams';
+function fxChannelSheet(it) {
+  const f = it.f, pref = sportsMode(), now = Date.now(), entries = it.all;
+  const groups = groupChannels(entries, c => regionRank(c, pref));
+  let n = 0;
+  const row = e => `<li class="sp-row" data-fc="${entries.indexOf(e)}" role="button" tabindex="0"><span class="sp-time sp-now">${e.prog[0] <= now && (e.live || f.status === 'live') ? '<i class="nc-dot"></i>Live' : esc(fmtTime(e.prog[0]))}</span>
+    <span class="sp-text"><span class="sp-title">${esc(ukChName(e.channel))}${qualityTag(e.channel.name) ? ` <small>${qualityTag(e.channel.name)}</small>` : ''}</span><span class="muted">${esc(e.prog[2] === fixtureTitle(f) ? '' : e.prog[2])}${e.prog[2] === fixtureTitle(f) ? '' : ' · '}${esc(fxReason(e))}</span></span></li>`;
+  sheet(`<div class="detail"><div class="detail-title">${esc(fixtureTitle(f))}</div>
+    <p class="muted">${entries.length} channels. Pick one and it is remembered for ${esc(f.comp || f.sport)}.</p>
+    ${groups.map(g => `<div class="section-title sp-sheet-day">${esc(g.title)}</div><ul class="sp-list">${g.entries.map(row).join('')}</ul>`).join('')}</div>`, {
+    onMount: el => el.querySelectorAll('[data-fc]').forEach(li => {
+      const go = () => {
+        const e = entries[+li.dataset.fc];
+        closeSheet();
+        state.settings.fixmap = rememberPick(state.settings.fixmap, f, e.channel); state.settings.fixmapAt = Date.now();
+        db.set('settings', state.settings).catch(() => {}); syncSoon();
+        const order = [e, ...entries.filter(x => x !== e)];
+        fxHub.on.set(f.id, order.map(x => (x === e ? { ...x, picked: true } : x)));
+        playChannel(order.map(x => x.channel), 0); renderSportsSoon();
+      };
+      li.addEventListener('click', go); li.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); go(); } });
+    }),
+  });
+}
 // "Live now · Find a channel": every channel showing this sport right now, with the guide's programme name; one press plays.
 function findChannelSheet(it) {
   const f = it.f, now = Date.now();
@@ -4858,7 +4918,7 @@ const spTeamCard = (f, k) => {
   if (fxUsable() && fxTeam(f.q).length) return spFxTeamCard(f, k);
   const list = sportsHub.teams.get(f.q.toLowerCase());
   const next = list?.[0], live = next && next.prog[0] <= Date.now();
-  const when = !list ? '<span class="muted">Checking the guide…</span>'
+  const when = !list ? '<span class="sp-skel-line" aria-label="Checking the guide"></span><span class="sp-skel-line short"></span>'
     : !next ? '<span class="muted">Nothing in the next 3 days</span>'
     : `<span class="sp-team-title">${esc(cleanTitle(next.prog[2]))}</span><span class="sp-team-when">${live ? '<i class="nc-dot"></i>Live now' : esc(`${shortDay(next.prog[0])} ${fmtTime(next.prog[0])}`)} · ${esc(channelLabel(next.channel.name))}</span>`;
   return `<li class="sp-team" data-team="${k}" role="button" tabindex="0"><b>${esc(f.q)}</b>${when}</li>`;
@@ -4947,6 +5007,7 @@ function sportsDiagSheet() {
   const byTier = {};
   for (const l of fxHub.on.values()) { const t = l[0]?.ev || 'none'; byTier[t] = (byTier[t] || 0) + 1; }
   lines.push(`Matched by tier: ${Object.entries(byTier).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`);
+  lines.push('', 'Decisions (fixture -> tier: channels):', ...(d?.decisions || []).slice(0, 60));
   const text = lines.join('\n');
   sheet(`<div class="detail"><div class="detail-title">Sports diagnostics</div><pre class="muted" style="white-space:pre-wrap;font-size:13px">${esc(text)}</pre><div class="detail-actions"><button class="btn primary" data-copy>Copy</button></div></div>`, {
     onMount: el => el.querySelector('[data-copy]')?.addEventListener('click', () => navigator.clipboard?.writeText(text).catch(() => {})),
@@ -4975,6 +5036,13 @@ function sportsRegionSheet() {
 
 function sportsClick(e) {
   if (e.target.closest('[data-sp-diag]')) return sportsDiagSheet();
+  const chs = e.target.closest('[data-chs]');
+  if (chs) {
+    e.stopPropagation();
+    const li = chs.closest('[data-live],[data-up]'), it = li?.dataset.live != null ? sportsHub.shown.live[+li.dataset.live] : sportsHub.shown.up[+li?.dataset.up];
+    if (it?.all?.length > 1) fxChannelSheet(it);
+    return;
+  }
   if (e.target.closest('[data-sp-scope]')) {
     sportsRegionSheet();
     return;

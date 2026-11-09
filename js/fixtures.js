@@ -5,6 +5,7 @@
 //   home?: { name, short, crest, score? }, away?: {…}, title?, session?, venue?, round? }
 // (team sports have home/away; F1 sessions and UFC cards have a title instead).
 
+import { ukFirst } from './sportsregion.js';
 import { IMPORTANCE, isLiveEvent, isNotGame, isWomens, classify } from './sports.js';
 
 // ---------- the feed (ESPN's public site API) ----------
@@ -306,6 +307,24 @@ export function followMatches(q, f) {
   return false;
 }
 
+// ---------- sport words in other languages: a basketball Euroleague game is never football or tennis ----------
+// classify() (sports.js) knows the English words; feeds in Croatian, Polish, Czech, Spanish, Italian… name the sport otherwise.
+const WORD_SPORT = [
+  ['basketball', /\bbasketball\b|euroleague|eurocup|\bfiba\b|ko[sš]arka|koszyk[oó]wka|baloncesto|pallacanestro|\bbasquet|\bacb\b|lega basket|\bbbl\b/],
+  ['hockey', /\bhokej\b|eishockey|hockey sur glace|\bkhl\b|\bshl\b/],
+  ['handball', /handball|rukomet|szczypiorniak|r[ae]ncznych|\bhandbal/],
+  ['volleyball', /volleyball|odbojka|siatk[oó]wka|voleibol|pallavolo/],
+  ['football', /f[uú]tbol|fotbal|nogomet|pi[lł]ka no[zż]na|\bcalcio\b|fu[sß]ball|voetbal|futebol|\bfoot\b|\bliga\b.*\bkola\b/],
+  ['tennis', /\btenis\b|\btenisz\b|tennisti/], ['golf', /\bgolfo?\b/],
+];
+const wordSport = title => { const t = String(title || '').toLowerCase().normalize('NFC'); for (const [sp, re] of WORD_SPORT) if (re.test(t) || re.test(foldName(title))) return sp; return null; };
+const SPORT_FAMILY = { nba: 'basketball', nhl: 'hockey', nfl: 'gridiron', mlb: 'baseball' };
+const familyOf = s => SPORT_FAMILY[s] || s;
+/** The sport a programme title names (English words first, then other languages), or null. */
+export const titleSport = title => classify(title)?.sport || wordSport(title);
+/** Two sports are the same game family (an NBA game and a "Baloncesto" listing; not football and basketball). Unknown matches anything. */
+export const sameSport = (a, b) => !a || !b || familyOf(a) === familyOf(b);
+
 // ---------- which channels show it ----------
 
 const MIN = 60_000;
@@ -322,7 +341,7 @@ export function programmeIndex(progs, now = Date.now()) {
     // a long block is fine here, because a match needs both teams and the kick-off time.
     if (isNotGame(p.title, now) || NO_EVENT.test(p.title) || (!MATCHUP.test(p.title) && !classify(p.title) && !TOUR_NAMED.test(foldName(p.title)) && !dedicatedSport(p.name))) continue;
     const prog = [p.start, p.end, p.title, p.desc || ''];
-    const it = { ...p, t: foldName(p.title), live: isLiveEvent(prog), women: isWomens(p.title, p.desc), sport: classify(p.title)?.sport || dedicatedSport(p.name) || null };
+    const it = { ...p, t: foldName(p.title), live: isLiveEvent(prog), women: isWomens(p.title, p.desc), sport: titleSport(p.title) || dedicatedSport(p.name) || null };
     for (let h = Math.floor(p.start / HOUR); h <= Math.floor((p.end - 1) / HOUR); h++) {
       const l = byHour.get(h);
       if (l) l.push(it); else byHour.set(h, [it]);
@@ -471,7 +490,7 @@ export function channelsFor(f, byHour, hv, av) {
       seen.add(p);
       if (p.women !== !!f.women && f.sport !== 'tennis') continue;
       // Both teams, and not another sport's game between same-named cities ("New England v Miami": MLS, not the NFL).
-      if (f.home) { if (!titleHasTeams(p.t, null, null, hv, av) || (p.sport && p.sport !== f.sport)) continue; }
+      if (f.home) { if (!titleHasTeams(p.t, null, null, hv, av) || !sameSport(p.sport, f.sport)) continue; }
       else if (f.sport === 'f1') {
         // The session, and the race's place ("Mexico") or Formula 1 by name: "ISU Grand Prix" skating and a MotoGP
         // "Grand Prix of Malaysia" are on at the same time too.
@@ -541,10 +560,11 @@ export function clubChannelsFor(f, clubs, progsOf, now = Date.now()) {
     const ids = new Set(teamVariants(side).flatMap(v => clubs.get(v.replace(/ /g, '')) || []));
     for (const id of ids) {
       const ch = progsOf(id);
+      if (sameCityConflict(ch?.name, f)) continue;
       for (const p of ch?.progs || []) {
         if (p[0] > f.start + 30 * MIN || p[1] < f.start + 15 * MIN || isNotGame(p[2], now)) continue;
-        const sp = classify(p[2])?.sport;
-        if (isWomens(p[2], p[3]) !== !!f.women || (sp && sp !== f.sport) || !spans(foldName(p[2]), ov).length) continue;
+        const sp = titleSport(p[2]);
+        if (isWomens(p[2], p[3]) !== !!f.women || !sameSport(sp, f.sport) || !spans(foldName(p[2]), ov).length) continue;
         out.push({ id, name: ch.name, start: p[0], end: p[1], title: p[2], desc: String(p[3] || '').slice(0, 300), live: isLiveEvent(p), ev: 'club' });
         break;
       }
@@ -560,10 +580,10 @@ export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () 
     if (f.status === 'final' || f.status === 'postponed') continue;
     const l = channelsFor(f, byHour);
     for (const c of clubChannelsFor(f, clubs, progsOf, now)) if (!l.some(x => x.id === c.id)) l.push(c);
-    if (!l.length) l.push(...tournamentChannelsFor(f, byHour, now));
+    for (const c of tournamentChannelsFor(f, byHour, now)) if (!l.some(x => x.id === c.id)) l.push(c);   // always: a UK tournament listing beats a foreign one that names the place
     if (!l.length) l.push(...liveSportChannelsFor(f, byHour, now));
     if (!l.length || l.every(x => x.ev === 'sportlive')) for (const c of findChannelsFor(f, byHour, now)) if (!l.some(x => x.id === c.id)) l.push(c);   // the rest showing the sport now
-    if (l.length) out[f.id] = l;
+    if (l.length) out[f.id] = ukFirst(l, 'auto');   // UK (and Irish) channels first for every sport and tier; foreign last
   }
   return out;
 }
@@ -608,6 +628,41 @@ export function teamChannelIndex(chans) {
   }
   return ix;
 }
+// ---------- same-city teams: identity is the nickname, never the city ----------
+// "Los Angeles Clippers" is not the Lakers' channel, nor is "New York Jets" the Giants'. A channel or programme that names another
+// team of the same city (or only the city) is not this fixture's.
+export const SAME_CITY = {
+  'los angeles': ['lakers', 'clippers', 'rams', 'chargers', 'dodgers', 'angels', 'kings', 'galaxy', 'lafc', 'sparks'],
+  'new york': ['giants', 'jets', 'knicks', 'nets', 'yankees', 'mets', 'rangers', 'islanders', 'red bulls', 'nycfc', 'liberty'],
+  'new jersey': ['devils', 'nets', 'jets', 'giants'],
+  chicago: ['bulls', 'bears', 'cubs', 'white sox', 'blackhawks', 'fire', 'sky'],
+  'san francisco': ['giants', '49ers', 'warriors'], 'bay area': ['giants', '49ers', 'warriors', 'athletics', 'sharks'],
+};
+const CITY_PHRASE = { 'los angeles': /\b(?:los angeles|la)\b/, 'new york': /\b(?:new york|ny|nyc)\b/, 'new jersey': /\b(?:new jersey|nj)\b/, chicago: /\bchicago\b/, 'san francisco': /\b(?:san francisco|sf)\b/, 'bay area': /\bbay area\b/ };
+const hasWord = (t, w) => ` ${t} `.includes(` ${w} `);
+const sideNick = t => foldName(t?.nick || t?.short || String(t?.name || '').split(' ').pop());
+/** Does this channel / programme name another team of the fixture's city (or only the city)? Only for team-channel style matches. */
+export function sameCityConflict(text, f) {
+  if (!f?.home || !f?.away) return false;
+  const t = foldName(text).replace(/ vs? /g, ' ');
+  const nicks = new Set([sideNick(f.home), sideNick(f.away)]);
+  const allNicks = new Set(Object.values(SAME_CITY).flat());
+  for (const n of allNicks) if (hasWord(t, n) && !nicks.has(n)) {
+    // "Giants" for a San Francisco game with "new york" in the name is the other Giants; without a city it is not another team
+    if (!Object.values(SAME_CITY).some(l => l.includes(n)) ) continue;
+    return true;
+  }
+  for (const side of [f.home, f.away]) {
+    const nick = sideNick(side), city = foldName(String(side.name || '').slice(0, Math.max(0, String(side.name || '').length - String(side.nick || side.short || '').length)).trim());
+    for (const [c, re] of Object.entries(CITY_PHRASE)) {
+      if (!re.test(t)) continue;
+      const mine = c === city || (c === 'los angeles' && /^(?:los angeles|la)$/.test(city)) || (c === 'new york' && /^(?:new york|ny)$/.test(city));
+      if (!mine) { if (SAME_CITY[c]?.some(n => hasWord(t, n)) && !SAME_CITY[c].some(n => nicks.has(n) && hasWord(t, n))) return true; continue; }
+      if (SAME_CITY[c].some(n => hasWord(t, n)) === false && SAME_CITY[c].includes(nick)) return true;   // the city alone, and a city with several teams
+    }
+  }
+  return false;
+}
 /** The club's own channel for this fixture (home side first), or a channel named after the match itself. Never a women's
  *  or youth side's channel for a men's game (nor the other way round). */
 export function teamChannelFor(f, chans) {
@@ -616,12 +671,12 @@ export function teamChannelFor(f, chans) {
   const women = !!f.women || isWomensName(f.home.name), youth = isYouthName(f.home.name) || isYouthName(f.away.name);
   const ok = e => e.women === women && e.youth === youth;
   const hv = teamVariants(f.home), av = teamVariants(f.away);
-  const named = side => { for (const v of side) { const e = ix.byKey.get(v)?.find(ok); if (e) return e.c; } return null; };
+  const named = side => { for (const v of side) { const e = ix.byKey.get(v)?.find(e => ok(e) && !sameCityConflict(e.c.name, f)); if (e) return e.c; } return null; };
   const home = named(hv);
   if (home) return { channel: home, side: 'home' };
   const away = named(av);
   if (away) return { channel: away, side: 'away' };
-  const match = ix.list.find(e => ok(e) && titleHasTeams(e.c.name, f.home, f.away, hv, av));
+  const match = ix.list.find(e => ok(e) && titleHasTeams(e.c.name, f.home, f.away, hv, av) && !sameCityConflict(e.c.name, f));
   return match ? { channel: match.c, side: 'match' } : null;
 }
 
@@ -708,6 +763,7 @@ export function eventChannelsFor(f, chans) {
     if (espnId && String(c.tvgId || '').endsWith(`-${espnId}`)) { out.push({ channel: c, how: 'id' }); continue; }
     const n = String(c.name || '');
     if (/no (?:game|event)s? today|^#|off ?air/i.test(n)) continue;
+    if (!sameSport(titleSport(n), f.sport)) continue;   // "Barcelona" the basketball club is not the football club
     let hit = false;
     if (f.home) hit = titleHasTeams(n, null, null, hv, av);
     else if (f.sport === 'ufc') { const t = ` ${foldName(n)} `; hit = (num && t.includes(` ufc ${num} `)) || (names.length >= 2 && names.filter(w => t.includes(` ${w} `)).length >= 2); }

@@ -36,6 +36,7 @@
 //   GET  /sync?key=…&handoff=1[&tv=<name>]   just { handoff, now, live } (cheap: the TV app polls it every few seconds
 //               while it's open; tv=<name> marks that TV as open now, which the phone reads from `live`)
 
+import { mergeFixmap } from '../js/fixmap.js';
 import { promises as fs, constants as fsc } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +172,10 @@ const PREFS = { hideScores: v => typeof v === 'boolean', sportsRegion: v => ['au
 export function mergePrefs(a, b) {
   const out = { ...(a && typeof a === 'object' ? a : {}) };
   for (const [k, e] of Object.entries(b || {})) {
+    if (k === 'fixmap') {   // learned channel picks: merged per item (newest edit wins), see js/fixmap.js
+      if (e && typeof e === 'object') out.fixmap = { v: mergeFixmap(out.fixmap?.v, e.v), at: Math.max(+e.at || 0, out.fixmap?.at || 0) };
+      continue;
+    }
     if (!PREFS[k] || !e || typeof e !== 'object' || !PREFS[k](e.v)) continue;
     const at = +e.at || 0;
     if (at > (out[k]?.at || 0)) out[k] = { v: e.v, at };
