@@ -576,14 +576,21 @@ export function clubChannelsFor(f, clubs, progsOf, now = Date.now()) {
 
 /** { fixtureId: [channels] } for every fixture with at least one. */
 export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () => null, now = Date.now()) {
-  const out = {};
+  const out = {}, sure = new Map(), claimed = new Map();   // claimed: a programme (channel|start) a fixture's own listing names -> that fixture
   for (const f of fixtures) {
     if (f.status === 'final' || f.status === 'postponed') continue;
     const l = channelsFor(f, byHour);
     for (const c of clubChannelsFor(f, clubs, progsOf, now)) if (!l.some(x => x.id === c.id)) l.push(c);
     for (const c of tournamentChannelsFor(f, byHour, now)) if (!l.some(x => x.id === c.id)) l.push(c);   // always: a UK tournament listing beats a foreign one that names the place
-    if (!l.length) l.push(...liveSportChannelsFor(f, byHour, now));
-    if (!l.length || l.every(x => x.ev === 'sportlive')) for (const c of findChannelsFor(f, byHour, now)) if (!l.some(x => x.id === c.id)) l.push(c);   // the rest showing the sport now
+    sure.set(f, l);
+    for (const c of l) if (!claimed.has(`${c.id}|${c.start}`)) claimed.set(`${c.id}|${c.start}`, f.id);
+  }
+  // A guess ("the tennis channel that is live now") never points at a programme another event's listing names:
+  // Sky Sports Tennis showing the ATP match is not where the WTA tournament is.
+  const free = f => c => { const o = claimed.get(`${c.id}|${c.start}`); return !o || o === f.id; };
+  for (const [f, l] of sure) {
+    if (!l.length) l.push(...liveSportChannelsFor(f, byHour, now).filter(free(f)));
+    if (!l.length || l.every(x => x.ev === 'sportlive')) for (const c of findChannelsFor(f, byHour, now).filter(free(f))) if (!l.some(x => x.id === c.id)) l.push(c);   // the rest showing the sport now
     if (l.length) out[f.id] = ukFirst(l, 'auto');   // UK (and Irish) channels first for every sport and tier; foreign last
   }
   return out;
