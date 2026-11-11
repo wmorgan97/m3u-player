@@ -4643,6 +4643,12 @@ const hasDetail = f => !!f && ((f.sport === 'tennis' && f.matches?.length) || (f
 // channel lists: a Championship game with no Sky slot is usually on the home club's own channel.
 const teamChanCache = new WeakMap();
 let teamChanAll = { parts: [], out: [] };
+function f1HomeChannel() {
+  const q = c => /\b(uhd|4k)\b/i.test(c.name) ? 0 : /\b(fhd|hd)\b/i.test(c.name) ? 1 : 2;
+  let best = null;
+  for (const p of sportsSources()) for (const c of sportsChannels(p)) if (/\bsky\s*sports?\s*f1\b/i.test(c.name) && (!best || q(c) < q(best))) best = c;
+  return best;
+}
 function teamChannels() {
   const parts = [];
   for (const p of sportsSources()) {
@@ -4662,6 +4668,11 @@ function fxItem(f) {
   if (!best && f.home && f.sport === 'football') {
     const tc = teamChannelFor(f, teamChannels());
     if (tc) return { f, channel: tc.channel, prog: [f.start, f.end, fixtureTitle(f), `${f.comp || ''} — probably on the ${tc.side === 'match' ? 'match' : 'club'} channel (not in its guide)`], live: false, teamCh: true, ev: 'likely', title: fixtureTitle(f), comp: f.comp, sport: f.sport, start: f.start, rank: f.compRank };
+  }
+  if (!best && f.sport === 'f1') {   // F1 is always on Sky Sports F1 (the UHD copy first): the channel a race has before the guide lists it
+    const c = f1HomeChannel();
+    if (c) return { f, channel: c, prog: [f.start, f.end, fixtureTitle(f), 'F1 · on Sky Sports F1'], live: false, ev: null, tour: '', alts: [], all: [], evGroup: false, teamCh: false,
+      title: fixtureTitle(f), comp: f.comp, sport: f.sport, start: f.start, rank: f.compRank, main: true };
   }
   const evGroup = !!best && best.ev !== 'club' && (US_PASS.test(best.channel.group || '') || /\bevents?\b/i.test(best.channel.group || ''));
   const alts = (best && (best.ev === 'tournament' || best.ev === 'sportlive' || best.ev === 'candidate') ? (fxHub.on.get(f.id) || []).filter(x => x !== best && (x.ev === best.ev || x.ev === 'candidate')).slice(0, 8).map(x => x.channel) : []);
