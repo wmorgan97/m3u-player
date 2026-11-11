@@ -575,6 +575,8 @@ export function clubChannelsFor(f, clubs, progsOf, now = Date.now()) {
 }
 
 /** { fixtureId: [channels] } for every fixture with at least one. */
+/** One key for every copy of a channel: "UK: Sky Sports Tennis HD", "SKY Sports TENNIS UHD" and "Sky Sports Tennis" are the same channel. */
+export const sameChannelKey = name => foldName(name).replace(/\b(?:uk|gb|ie|us|usa|hd|fhd|uhd|4k|sd|hevc|h265|raw|hdr|50fps|60fps|backup|vip|low|multi)\b/g, ' ').replace(/\s+/g, ' ').trim();
 export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () => null, now = Date.now()) {
   const out = {}, sure = new Map(), claimed = new Map();   // claimed: a programme (channel|start) a fixture's own listing names -> that fixture
   for (const f of fixtures) {
@@ -583,11 +585,11 @@ export function matchChannels(fixtures, byHour, clubs = new Map(), progsOf = () 
     for (const c of clubChannelsFor(f, clubs, progsOf, now)) if (!l.some(x => x.id === c.id)) l.push(c);
     for (const c of tournamentChannelsFor(f, byHour, now)) if (!l.some(x => x.id === c.id)) l.push(c);   // always: a UK tournament listing beats a foreign one that names the place
     sure.set(f, l);
-    for (const c of l) if (!claimed.has(`${c.id}|${c.start}`)) claimed.set(`${c.id}|${c.start}`, f.id);
+    for (const c of l) { const k = sameChannelKey(c.name); if (!claimed.has(k)) claimed.set(k, []); claimed.get(k).push({ fid: f.id, start: c.start, end: c.end }); }
   }
   // A guess ("the tennis channel that is live now") never points at a programme another event's listing names:
   // Sky Sports Tennis showing the ATP match is not where the WTA tournament is.
-  const free = f => c => { const o = claimed.get(`${c.id}|${c.start}`); return !o || o === f.id; };
+  const free = f => c => !(claimed.get(sameChannelKey(c.name)) || []).some(o => o.fid !== f.id && o.start < c.end && o.end > c.start);   // (every copy of the channel: HD, UHD, another provider's)
   for (const [f, l] of sure) {
     if (!l.length) l.push(...liveSportChannelsFor(f, byHour, now).filter(free(f)));
     if (!l.length || l.every(x => x.ev === 'sportlive')) for (const c of findChannelsFor(f, byHour, now).filter(free(f))) if (!l.some(x => x.id === c.id)) l.push(c);   // the rest showing the sport now
