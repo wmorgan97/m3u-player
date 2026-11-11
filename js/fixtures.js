@@ -405,7 +405,8 @@ export function tournamentChannelsFor(f, byHour, now = Date.now()) {
   }
   const best = new Map();
   for (const p of out) { const b = best.get(p.id); if (!b || p.overlap > b.overlap) best.set(p.id, p); }
-  return [...best.values()].sort((a, b) => (UK_CH.test(b.name) - UK_CH.test(a.name)) || (b.now - a.now) || b.overlap - a.overlap).slice(0, 12)
+  const own = p => dedicatedSport(p.name) === 'tennis' ? 1 : 0;   // Sky Sports Tennis before Main Event when both list the tournament
+  return [...best.values()].sort((a, b) => (UK_CH.test(b.name) - UK_CH.test(a.name)) || (own(b) - own(a)) || (b.now - a.now) || b.overlap - a.overlap).slice(0, 12)
     .map(({ id, name, start, end, title, desc, live }) => ({ id, name, start, end, title, desc: (desc || '').slice(0, 300), live: !!live, ev: 'tournament', tour: k.label }));
 }
 
@@ -686,6 +687,27 @@ const cityOf = t => { const n = foldName(t?.name), k = foldName(t?.nick); return
 const sideWords = t => { const v = teamVariants(t), c = cityOf(t); if (c && !AMBIGUOUS.has(c) && !v.includes(c)) v.push(c); return v; };
 /** The fixture a guide programme is the same game as (both teams named, starting within 90 minutes, not another sport),
  *  so the page shows the fixture's card once instead of a second card for the guide listing. */
+/** A guide listing of an event the feed already has as one tile (a golf tournament, a tennis day, an F1 session, a UFC card):
+ *  "DP World Tour Golf" next to DP World Tour Championship · Round 3 is that fixture, not a second tile. */
+export function eventForProgramme(title, start, fixtures) {
+  const t = foldName(title);
+  return fixtures.find(f => !f.home && Math.abs(f.start - start) < 14 * HOUR && [f.comp, f.title].some(n => { const k = foldName(n); return k.trim().length >= 3 && t.includes(k); })) || null;
+}
+/** Sports whose calendar is known well ahead: when none of theirs is on the 3-day page, the next one is listed anyway
+ *  (the next Grand Prix's race, the next golf tournament's first round, the next UFC card). */
+export function nextUp(all, until) {
+  const out = [];
+  for (const sport of ['f1', 'golf', 'ufc']) {
+    const mine = all.filter(f => f.sport === sport && f.status !== 'postponed' && f.status !== 'final');
+    if (!mine.length || mine.some(f => f.start < until)) continue;
+    const later = [...mine].sort((a, b) => a.start - b.start), first = later[0];
+    const weekend = later.filter(f => f.title === first.title && f.start < first.start + 5 * 86400_000);
+    out.push({ ...(sport === 'f1' ? weekend.find(f => /^race$/i.test(f.session || '')) || weekend[weekend.length - 1] : first), next: true });
+  }
+  return out;
+}
+/** Players not known yet ("TBD v TBD"). */
+export const isTbd = s => /^\s*(tbd|tba|tbc|to be (decided|determined|announced|confirmed))?\s*$/i.test(s || '');
 export function fixtureForProgramme(title, start, fixtures) {
   const sport = classify(title)?.sport || null;
   for (const f of fixtures || []) {

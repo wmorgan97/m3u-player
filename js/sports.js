@@ -205,7 +205,7 @@ export function groupByDay(items, now = Date.now()) {
     const key = d.toDateString();
     if (!out.has(key)) out.set(key, {
       key, items: [],
-      label: diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'long' }),
+      label: diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff > 3 ? 'Coming up · ' + d.toLocaleDateString([], { weekday: 'long' }) : d.toLocaleDateString([], { weekday: 'long' }),
       date: d.toLocaleDateString([], { day: 'numeric', month: 'short' }),
     });
     out.get(key).items.push(it);

@@ -117,7 +117,8 @@ export function fillDrivers(list, prev = []) {
   if (done) for (const f of list) if (!f.drivers?.length) f.drivers = done.drivers;
   return list;
 }
-const inWindow = (f, now) => f.start < now + WINDOW && (f.end > now - KEEP_PAST || f.status === 'live');
+const windowOf = sport => NEXT_UP.includes(sport) ? 35 * DAY : WINDOW;   // F1, golf and UFC are kept further ahead (see nextUp)
+const inWindow = (f, now) => f.start < now + windowOf(f.sport) && (f.end > now - KEEP_PAST || f.status === 'live');
 
 let saveTimer = 0;
 function saveSoon() {
@@ -156,10 +157,10 @@ async function refreshAll() {
   let ok = 0;
   const before = requestCount;
   // A competition with nothing in the window (off season, a break) is asked again every 3 hours, not every 15 minutes.
-  await runAll(SOURCES.filter(src => { const p = state.sources[src.key]; return !(p?.ok && !p.fixtures.length && now - p.at < EMPTY_EVERY); }).map(src => async () => {
+  await runAll(SOURCES.filter(src => { const p = state.sources[src.key]; return !(p?.ok && !p.fixtures.length && now - p.at < EMPTY_EVERY && !NEXT_UP.includes(src.sport)); }).map(src => async () => {
     const prev = state.sources[src.key];
     try {
-      const list = (await fetchSource(src, requestsFor(src, now - (src.by === 'day' ? DAY : 6 * HOUR), now + WINDOW))).filter(f => inWindow(f, now));
+      const list = (await fetchSource(src, requestsFor(src, now - (src.by === 'day' ? DAY : 6 * HOUR), now + windowOf(src.sport)))).filter(f => inWindow(f, now));
       state.sources[src.key] = { at: Date.now(), ok: true, error: '', fixtures: list };
       ok++;
     } catch (e) {
@@ -219,7 +220,26 @@ export async function currentFixtures(days = 3) {
     clearTimeout(timer);
   }
   const now = Date.now(), until = now + Math.min(7, Math.max(1, days)) * DAY;
-  return sortFixtures(allFixtures().filter(f => f.start < until && (f.end > now - 3 * HOUR || isOn(f, now))));
+  const all = allFixtures();
+  const out = all.filter(f => f.start < until && (f.end > now - 3 * HOUR || isOn(f, now)));
+  return sortFixtures(out.concat(nextUp(all, out, until)));
+}
+
+/** Sports whose calendar is known well ahead: when none of theirs is in the window, the next one is listed anyway
+ *  (the next Grand Prix's race, the next golf tournament's first round, the next UFC card), up to 5 weeks out. */
+const NEXT_UP = ['f1', 'golf', 'ufc'];
+export function nextUp(all, inWindow, until) {
+  const out = [];
+  for (const sport of NEXT_UP) {
+    if (inWindow.some(f => f.sport === sport)) continue;
+    const later = all.filter(f => f.sport === sport && f.start >= until && f.start < until + 35 * DAY).sort((a, b) => a.start - b.start);
+    if (!later.length) continue;
+    const first = later[0];
+    const weekend = later.filter(f => f.title === first.title && f.start < first.start + 5 * DAY);
+    const pick = sport === 'f1' ? (weekend.find(f => /^race$/i.test(f.session || '')) || weekend[weekend.length - 1]) : first;
+    out.push({ ...pick, next: true });
+  }
+  return out;
 }
 
 const sendJson = (req, res, send, obj) => {

@@ -74,12 +74,15 @@ const slim = (r, kind, g) => ({
 const lists = new Map();
 export async function trending(kind) {
   if (!(await loadKey())) return [];
+  // Once per calendar day (UTC): every device, and the commercial app, start the day from the same trending list.
+  const day = new Date().toISOString().slice(0, 10);
   const hit = lists.get(kind);
-  if (hit && Date.now() - hit.at < LIST_TTL) return hit.items;
+  if (hit && hit.day === day) return hit.items;
   const g = await genres(kind);
   const pages = await Promise.all([1, 2, 3].map(page => call(`/trending/${kind}/week`, { page, language: 'en-US' }).catch(() => ({ results: [] }))));
   const items = pages.flatMap(p => p.results || []).map(r => slim(r, kind, g));
-  if (items.length) lists.set(kind, { at: Date.now(), items });
+  if (items.length) { const was = lists.get(kind); lists.set(kind, { at: Date.now(), day, items }); if (was && was.day !== day) onChange?.(); }   // a new day: rebuild the Top 10
+  else if (hit) return hit.items;
   return items;
 }
 

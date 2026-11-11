@@ -12,7 +12,7 @@ import { SPORT_QUERIES, SPORTS, classify, cleanTitle, channelLabel, isNoise, isS
 import { regionOk, regionRank, titleForeign, REGIONS, regionLabel, normRegion } from './sportsregion.js';
 import { regionalChannelsFor, groupChannels, qualityTag } from './rsn.js';
 import { rememberPick, applyPick, touch as touchPick, expire as expirePicks, mergeFixmap, channelKey } from './fixmap.js';
-import { collectEventChannels, visibilitySig, fixtureTitle, isOn as fxIsOn, followMatches, teamChannelFor, isTeamChannelGroup, isEventGroup, eventChannelsFor, namesPerson, fixtureForProgramme, dedupeFollows } from './fixtures.js';
+import { collectEventChannels, visibilitySig, fixtureTitle, isOn as fxIsOn, followMatches, teamChannelFor, isTeamChannelGroup, isEventGroup, eventChannelsFor, namesPerson, fixtureForProgramme, eventForProgramme, isTbd, nextUp as fxNextUp, dedupeFollows } from './fixtures.js';
 import { foldName, letterOf, orderGroups, bulkHidden, changedCount, moveName, newGroupsToHide } from './groups.js';
 import { $, esc, icon, toast, sheet, closeSheet, menu, confirmDialog, formSheet } from './ui.js';
 import { isNative, isTV, nativePlay, nativeShare, nativeVlc, nativeVlcClose, nativeDl, headersFromOpts } from './native.js';
@@ -4628,7 +4628,8 @@ function athLines(f, live) {
       return head + tennisLine(m.a, m.b) + tennisLine(m.b, m.a) + (on.length > 1 ? sub(`+${on.length - 1} more on court`) : sub([m.round, m.court].filter(Boolean).join(' · ')));
     }
     const m = tennisFocus(f), n = f.matches.filter(x => x.status === 'scheduled').length;
-    return head + sub([f.session, n > 1 ? `${n} matches` : `${surname(m.a)} v ${surname(m.b)}`].filter(Boolean).join(' · '));
+    const named = m && !isTbd(surname(m.a)) && !isTbd(surname(m.b));
+    return head + sub([f.session, named ? `${surname(m.a)} v ${surname(m.b)}${n > 1 ? ` +${n - 1}` : ''}` : n > 1 ? `${n} matches` : ''].filter(Boolean).join(' · '));
   }
   if (f.sport === 'ufc') {
     const m = ufcMain(f);
@@ -4702,7 +4703,7 @@ const spFxLive = (it, k) => {
     <span class="sp-fxl-ch">${fxWhere(it)}${chsChip(it)}</span></li>`;
 };
 const spFxRow = (it, k, attr = 'data-up') => `<li class="sp-row sp-fx${it.channel || hasDetail(it.f) ? '' : ' off'}" ${attr}="${k}"${it.channel || hasDetail(it.f) ? ' role="button" tabindex="0"' : ''}>
-    <span class="sp-time">${it.f?.allDay && !it.channel ? '<small>All</small>day' : fmtTime(it.start)}</span>
+    <span class="sp-time">${it.f?.allDay && !it.channel ? '<small>All</small>day' : it.f?.sport === 'tennis' && it.f.status === 'scheduled' && it.f.matches?.length && it.f.matches.every(m => isTbd(surname(m.a)) && isTbd(surname(m.b))) ? '<small>Time</small>TBC' : fmtTime(it.start)}</span>
     <span class="sp-text"><span class="sp-fx-teams">${fxLines(it)}</span><span class="sp-fx-meta">${fxMeta(it)}</span></span>
     ${it.channel && it.prog[0] > Date.now() ? spBell(it, `data-bell="${attr}:${k}"`) : '<span class="sp-bell-gap"></span>'}</li>`;
 const spFxTeamCard = (fl, k) => {
@@ -4720,7 +4721,8 @@ const spFxTeamCard = (fl, k) => {
 
 function renderFixtureSports(body, chipsEl) {
   const now = Date.now(), until = now + 3 * DAY;
-  const all = (fxHub.list || []).filter(f => f.status !== 'postponed' && f.start < until);
+  const all0 = (fxHub.list || []).filter(f => f.status !== 'postponed');
+  const all = all0.filter(f => f.start < until).concat(fxNextUp(all0, until));   // (next: the next Grand Prix / golf tournament / UFC card, listed under Coming up)
   // (a tennis day between matches, play not yet resumed, stays under Today until its last match is done)
   const liveFx = all.filter(f => fxIsOn(f, now)), upFx = all.filter(f => f.status === 'scheduled' && (f.start > now || (f.matches && f.end > now)));
   // Guide-only sports: what the feed doesn't cover, found the old way.
@@ -4728,7 +4730,7 @@ function renderFixtureSports(body, chipsEl) {
   // (golf is in both: the feed's tournaments, and the guide for the tours it doesn't list — the same slot once)
   const fxSlots = new Set([...liveFx, ...upFx].map(fxItem).filter(it => it.channel).map(it => `${it.channel.url}|${it.prog[0]}`));
   // One card per game: a guide listing of a game the feed has ("NHL: Seattle v Calgary") is that fixture's card.
-  const gOk = it => !FEED_SPORTS.has(it.sport) && !fxSlots.has(`${it.channel.url}|${it.prog[0]}`) && !fixtureForProgramme(it.prog[2], it.prog[0], all);
+  const gOk = it => !FEED_SPORTS.has(it.sport) && !fxSlots.has(`${it.channel.url}|${it.prog[0]}`) && !fixtureForProgramme(it.prog[2], it.prog[0], all) && !eventForProgramme(it.prog[2], it.prog[0], all);
   const gLive = g.live.filter(it => it.sport && gOk(it)).map(guideItem), gUp = g.upcoming.filter(it => gOk(it) && it.prog[0] < until).map(guideItem);
   const have = new Set([...liveFx, ...upFx].map(f => f.sport).concat([...gLive, ...gUp].map(it => it.sport)));
   const ids = SPORTS.filter(s => have.has(s.id)).map(s => s.id);
@@ -4740,7 +4742,10 @@ function renderFixtureSports(body, chipsEl) {
   // "All" keeps to the big competitions and whatever is on your channels; a sport's chip shows every game.
   // "All": the big competitions, games on a main channel, and guide-found sport; league-pass / club-channel-only games
   // (a dozen NBA games a night) under their sport's chip.
-  const shown = it => sportsFilter === 'all' ? it.rank >= FX_BIG || !it.f || (it.channel && it.main) : it.sport === sportsFilter;
+  // Big games by default: the smaller football competitions (EFL Trophy, National League…) wait under the Football chip; a followed team's games always show.
+  const fl = state.follows ? shownFollows() : [];
+  const minor = f => f.sport === 'football' && f.compRank < 60 && !fl.some(x => followMatches(x.q, f));
+  const shown = it => sportsFilter === 'all' ? (it.rank >= FX_BIG || !it.f || (it.channel && it.main) || it.f.next) && !(it.f && minor(it.f)) : it.sport === sportsFilter;
   const live = [...liveFx.map(fxItem), ...gLive].filter(shown).sort((a, b) => b.rank - a.rank || !!b.channel - !!a.channel || a.start - b.start).slice(0, 16);
   const up = [...upFx.map(fxItem), ...gUp].filter(shown).sort((a, b) => a.start - b.start || b.rank - a.rank);
   sportsHub.shown = { live, up };

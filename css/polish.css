@@ -1576,3 +1576,6 @@ body:has(.mg-sheet:not([hidden])) .toast { top: auto; bottom: calc(var(--safe-bo
 
 .sp-nch { margin-left: 8px; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 99px; background: none; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; vertical-align: 1px; }
 .sp-fxl-ch .sp-nch { margin: 6px 0 0; display: inline-block; }
+
+/* Top 10 cards: the rank number + poster only, on every page (Movies/Series used to show the title beside the poster). */
+.t10 > .poster-name, .t10 > .muted { display: none !important; }
