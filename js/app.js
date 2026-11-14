@@ -17,6 +17,7 @@ import { foldName, letterOf, orderGroups, bulkHidden, changedCount, moveName, ne
 import { $, esc, icon, toast, sheet, closeSheet, menu, confirmDialog, formSheet } from './ui.js';
 import { isNative, isTV, nativePlay, nativeShare, nativeVlc, nativeVlcClose, nativeDl, headersFromOpts } from './native.js';
 import { handoffEntry, hasTv, openTvs } from './handoff.js';
+import { cwList, cwRemoved } from './cw.js';
 import { MAIN, MAX_PROFILES, PROFILE_COLORS, profileList, colorOf, initialOf, newProfileId, nextColor, adoptProfiles, shouldAsk, editProfile, greeting } from './profiles.js';
 
 const PAGE = 150;
@@ -499,7 +500,10 @@ async function adoptFollows(remote) {
   for (const [k, at] of Object.entries(syncMeta.followDel || {})) if (at < Date.now() - 90 * 86400_000) delete syncMeta.followDel[k];
   if (changed) { await db.set('follows', state.follows); sportsHub.teams.clear(); }
 }
-const syncLater = debounce(syncNow, 20000);   // watch progress ticks every few seconds
+// Watch progress ticks every few seconds: push it 20 s after the first tick, then again, WHILE playing. (This was a
+// debounce, so a film that kept ticking never synced until it stopped: other devices saw the place minutes late.)
+let syncLaterTimer = 0;
+const syncLater = () => { if (!syncLaterTimer) syncLaterTimer = setTimeout(() => { syncLaterTimer = 0; syncNow(); }, 20000); };
 
 // ---------- Watch later: films and series saved for later, shared with your other devices (js/watchlater.js) ----------
 const watchLater = () => watchLaterList(state.watchlater, state.progress);
@@ -1420,15 +1424,8 @@ function card(target, ic, title, sub, menuId) {
   </li>`;
 }
 
-// One card per film or episode: copies in other qualities (4K / 1080p / HD) are the same thing, the latest one wins.
-const CW_QUALITY = /\b(?:4k|uhd|2160p?|1080p?|720p?|fhd|hdr10\+?|hdr|dolby ?vision|dv|sd|hevc|h\.?265)\b|[ᵁᴴᴰᴿ]+/gi;
-const cwKey = e => (e.item?.kind || '') + ':' + String(e.item?.name || e.url || '').replace(/^(?:[A-Za-z0-9+&]{1,5}(?:-[A-Za-z0-9+&]{1,5})*\s*[-|:]\s+)+/, '')
-  .replace(CW_QUALITY, ' ').toLowerCase().replace(/[^a-z0-9]+/g, '');
-function continueWatching() {
-  const seen = new Set();
-  return Object.values(state.progress).filter(e => !e.done && !e.hidden && e.t > 5).sort((a, b) => b.at - a.at)
-    .filter(e => { const k = cwKey(e); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 20);
-}
+// The Continue watching row (js/cw.js): one card per title, removals from any device count.
+const continueWatching = () => cwList(state.progress);
 
 // A display name for a playlist — never a raw URL/host (which is what a nameless
 // import defaults to), so the home list stays readable.
@@ -1993,7 +1990,7 @@ function showHome() {
       e.stopPropagation();
       const entry = cw[+x.dataset.cwX];
       // Hidden, not forgotten: the resume point stays, and playing it again brings it back. Syncs to your other devices.
-      if (entry) { state.progress[entry.item.url] = { ...state.progress[entry.item.url], hidden: true, at: Date.now() }; db.set('progress', state.progress).catch(() => {}); syncSoon(); widgetSnapshot(); }
+      if (entry) { state.progress[entry.item.url] = cwRemoved(state.progress[entry.item.url]); db.set('progress', state.progress).catch(() => {}); syncSoon(); widgetSnapshot(); }
       toast('Removed from Continue watching');
       // Take just this card out (no redraw: the other cards and their buttons stay exactly as they are).
       const card = x.closest('.cw'), row = card?.parentNode;
