@@ -221,12 +221,29 @@ export const bySport = (items, sport) => (sport === 'all' ? items : items.filter
 const WOMENS = /\b(women'?s?|ladies|wsl|uwcl|femenino|feminine|f[ée]minine|frauen|girls)\b|\(w\)|\bw\s+v\b|\bv\s+[^|]*\bw\b(?=\s|$)/i;
 export const isWomens = (title, desc = '') => WOMENS.test(String(title || '').normalize('NFD').replace(/[̀-ͯ]/g, '')) || /^\s*(?:women'?s|wsl|barclays women)/i.test(String(desc || ''));
 export const wantsWomens = q => /\b(women|womens|ladies|wsl|w)\b/i.test(String(q || ''));
+/** Words that make a place a different place when they come straight before it: "New England" is not England,
+ *  "Northern Ireland" not Ireland, "South Korea" not Korea. */
+const PLACE_PREFIX = new Set(['new', 'north', 'south', 'east', 'west', 'northern', 'southern', 'eastern', 'western', 'central']);
+const plain = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+/** `text` (a team name or programme title) only has the follow `q` as part of another place's name: every time the
+ *  words appear, one of PLACE_PREFIX is right before them. False when q isn't there as whole words, or when the follow
+ *  itself starts with such a word ("New England" does follow the Patriots). Same rule as the TV app (FixtureRules.otherPlace). */
+export function otherPlace(q, text) {
+  const k = plain(q); if (!k || PLACE_PREFIX.has(k.split(' ')[0])) return false;
+  const t = ` ${plain(text)} `;
+  let i = t.indexOf(` ${k} `); if (i < 0) return false;
+  for (; i >= 0; i = t.indexOf(` ${k} `, i + 1)) {
+    const before = t.slice(0, i).split(' ').pop();
+    if (!PLACE_PREFIX.has(before)) return false;
+  }
+  return true;
+}
 export function teamItems(q, items) {
   const words = String(q || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).filter(w => w.length > 1);
   if (!words.length) return [];
   const women = wantsWomens(q);
   return items.filter(it => {
-    if (isWomens(it.prog[2], it.prog[3]) !== women) return false; const t = ` ${String(it.prog[2]).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ')} `; return words.every(w => t.includes(` ${w} `)); });
+    if (isWomens(it.prog[2], it.prog[3]) !== women || otherPlace(q, it.prog[2])) return false; const t = ` ${String(it.prog[2]).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ')} `; return words.every(w => t.includes(` ${w} `)); });
 }
 
 export function _selfTest() {

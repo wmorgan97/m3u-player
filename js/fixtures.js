@@ -6,7 +6,7 @@
 // (team sports have home/away; F1 sessions and UFC cards have a title instead).
 
 import { ukFirst } from './sportsregion.js';
-import { IMPORTANCE, isLiveEvent, isNotGame, isWomens, classify } from './sports.js';
+import { IMPORTANCE, isLiveEvent, isNotGame, isWomens, classify, otherPlace } from './sports.js';
 
 // ---------- the feed (ESPN's public site API) ----------
 
@@ -302,7 +302,7 @@ export function followMatches(q, f) {
     if (isYouthName(t.name) !== youth || (!women && isWomensName(t.name))) continue;
     const vs = teamVariants(t);
     if (vs.includes(k) || vs.includes(canon)) return true;
-    if (k.length >= 4 && ` ${foldName(t.name)} `.includes(` ${k} `) && !AMBIGUOUS.has(k)) return true;
+    if (k.length >= 4 && ` ${foldName(t.name)} `.includes(` ${k} `) && !AMBIGUOUS.has(k) && !otherPlace(k, t.name)) return true;
   }
   return false;
 }
