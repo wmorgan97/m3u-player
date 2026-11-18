@@ -336,7 +336,8 @@ async function waitForPlaylist(dir, timeout, alive = () => true, ready = READY_S
     if (!alive()) return false;   // the user moved on to another channel
     try {
       const t = await fs.readFile(file, 'utf8');
-      if ((t.match(/\.ts/g) || []).length >= ready) return true;
+      // (.m4s too: fMP4 segments, Safari's HEVC format. Counting only .ts made every live fMP4 start wait out the whole timeout and fail.)
+      if ((t.match(/\.(?:ts|m4s)\b/g) || []).length >= ready) return true;
     } catch {}
     await new Promise(r => setTimeout(r, 80));
   }
@@ -576,7 +577,11 @@ export async function handleHls(req, res, url) {
   // Start a few seconds behind the live edge so the player always has segments in hand (no edge-chasing rebuffers).
   // Live starts a few seconds behind the edge; VOD must start at the very beginning of the session, otherwise
   // Safari treats the still-growing playlist as live and jumps to its newest part.
-  if (!/#EXT-X-START/.test(body)) body = body.replace('#EXTM3U', s.vod ? '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES' : `#EXTM3U\n#EXT-X-START:TIME-OFFSET=-${behind},PRECISE=NO`);
+  // A channel with a keyframe only every 10s has 10s segments: starting 4s from the end of the only one plays 4s and then waits
+  // 6s for the next (measured 2026-11-18). So never start closer to the edge than one whole segment plus a little.
+  const longest = Math.max(0, ...[...manifest.matchAll(/#EXTINF:([\d.]+)/g)].map(m => Number(m[1]) || 0));
+  const back = Math.max(behind, Math.ceil(longest) + 2);
+  if (!/#EXT-X-START/.test(body)) body = body.replace('#EXTM3U', s.vod ? '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES' : `#EXTM3U\n#EXT-X-START:TIME-OFFSET=-${back},PRECISE=NO`);
   res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
   res.end(req.method === 'HEAD' ? undefined : body);
 }

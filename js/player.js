@@ -64,7 +64,12 @@ export class Player {
     if (!isHls && PROGRESSIVE.test(url)) return ['direct'];
     const native = !!this.video.canPlayType(HLS_MIME);
     const hlsjs = !!window.Hls?.isSupported();
-    const order = native && (IS_SAFARI || this.preferNative || !hlsjs) ? ['native', 'hlsjs'] : ['hlsjs', 'native', 'direct'];
+    // Safari on a Mac, live TV: hls.js first. Safari's own player will not start a live stream until a second segment exists, and
+    // many HD channels have a keyframe only every 10s (so 10s segments): measured 2026-11-18, it took 11s to start or failed with
+    // "couldn't be decoded" (6 of 8 tries), where hls.js in the same engine had picture and sound in 2s. UHD (HEVC) plays through
+    // it too, with no detour. Films and series keep Safari's player (surround sound, AirPlay), and so do iPhone and iPad.
+    const macSafariLive = IS_SAFARI && !this.vod && hlsjs && !this.preferNative && !/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.maxTouchPoints > 1);
+    const order = native && !macSafariLive && (IS_SAFARI || this.preferNative || !hlsjs) ? ['native', 'hlsjs'] : ['hlsjs', 'native', 'direct'];
     return order.filter(m => (m === 'hlsjs' ? hlsjs : m === 'native' ? native : !native));
   }
 
