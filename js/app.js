@@ -120,6 +120,8 @@ async function init() {
   bindTopSearch();
   document.querySelectorAll('#mainnav [data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
   window.addEventListener('hashchange', route);
+// Choosing a page from the menu bars closes a sheet left open over the old page (a film's info sheet used to stay on top of Live TV).
+document.addEventListener('click', e => { if (e.target.closest?.('[data-nav]') && !$('#sheet')?.hidden) closeSheet(); }, true);
   window.addEventListener('resize', debounce(sizeGuide, 100));
   route();
   maybeAskWho();
@@ -2054,6 +2056,8 @@ function updateNav() {
 // that have no real stream. Hide them. And tidy raw group names ("UK | SPORT" -> "UK · SPORT").
 const SEP_RE = /^\s*[#*=_~·•▬—–-]{2,}|[#*=_~·•▬—–-]{2,}\s*$/;
 const PROMO_RE = /⬇️|release update|learn that|^epgenius$/i;   // provider notice rows, not channels
+// UK channels first, otherwise in the provider's order (lists and the guide used to open on foreign 4K channels).
+const ukFirst = list => { const uk = [], rest = []; for (const c of list) (isUkChannel(c) ? uk : rest).push(c); return uk.concat(rest); };
 const isSeparator = c => !c || SEP_RE.test(c.name || '') || !/[a-z0-9]/i.test(c.name || '')
   || PROMO_RE.test(c.group || '') || PROMO_RE.test(c.name || '') || /epgenius\.org/i.test(c.url || '');
 // Display name for a group: "UK| Sky Sports ᴳᴬᴺᴶᴬ" -> "UK · Sky Sports". Drops provider tags written in
@@ -2288,7 +2292,7 @@ const vodKey = (p, tab) => `${p.id}:${tab}`;
 function currentItems() {
   const p = state.current;
   if (p.kind === 'xtream') {
-    if (state.tab === 'live') return p.channels;
+    if (state.tab === 'live') { if (p._liveClean?.src !== p.channels) p._liveClean = { src: p.channels, list: ukFirst(p.channels.filter(c => !isSeparator(c))) }; return p._liveClean.list; }
     const entry = vodCache.get(vodKey(p, state.tab));
     if (!entry) return [];
     if (Array.isArray(entry)) return entry;
@@ -2635,7 +2639,8 @@ function applyFilter({ keep = false } = {}) {
   state.filtered = items.filter(c => {
     const g = c.group || '';
     // A TMDB group (genre / list) holds titles from many provider groups: its own fetch already filtered them.
-    if (state.group === null ? !visibleGroup(p, g) : g !== state.group && !String(state.group).startsWith('tmdb:')) return false;
+    // A search looks across every visible group (it used to stay inside the selected chip: "sky sports" found nothing in UK · GENERAL).
+    if (state.group === null || (q && state.tab === 'live') ? !visibleGroup(p, g) : g !== state.group && !String(state.group).startsWith('tmdb:')) return false;
     if (!q) return true;
     if (/^\d+$/.test(q) && c.num) return String(c.num).startsWith(q);   // typing a number zaps by channel number
     return c.name.toLowerCase().includes(q) || g.toLowerCase().includes(q);
@@ -3227,7 +3232,7 @@ function rowHtml(c, i) {
   return `<li class="row${selected ? ' selected' : ''}${playing ? ' playing' : ''}" data-i="${i}" role="button" tabindex="0" aria-label="${esc(c.name)}">
     ${state.selecting ? `<span class="check">${selected ? icon('check') : ''}</span>` : ''}
     ${state.settings.numbers && c.num ? `<span class="ch-num">${c.num}</span>` : ''}${logoHtml(c)}
-    <span class="row-text"><span class="row-name">${esc(niceName(c))}${archiveDays(c) ? '<span class="tag">Catch-up</span>' : ''}</span><span class="row-sub">${sub}</span>${progressBar(c)}</span>
+    <span class="row-text"><span class="row-name">${esc(isLiveChannel(c) ? channelLabel(c.name) : niceName(c))}${archiveDays(c) ? '<span class="tag">Catch-up</span>' : ''}</span><span class="row-sub">${sub}</span>${progressBar(c)}</span>
     ${state.reordering ? `<span class="rhandle" aria-label="Drag to reorder">${icon('grip')}</span>` : state.selecting ? '' : `<button class="icon-btn star${favUrls.has(c.url) ? ' on' : ''}" data-act="fav" aria-label="Favorite">${icon('star')}</button>
     <button class="icon-btn" data-act="more" aria-label="Options">${icon('more')}</button>`}
   </li>`;
@@ -5280,7 +5285,8 @@ function showGuide(p) {
   const dayLabel = d => d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : new Date(Date.now() + d * DAY).toLocaleDateString(undefined, { weekday: 'long' });
   const width = CH_W + ((t1 - t0) / MINUTE) * PX_PER_MIN;
   const x = t => ((t - t0) / MINUTE) * PX_PER_MIN;
-  guideState = { p, g, all: channels, allLive, channels, t0, t1, rendered: 0, group: null, q: '' };
+  const ordered = ukFirst(channels);
+  guideState = { p, g, all: ordered, allLive, channels: ordered, t0, t1, rendered: 0, group: null, q: '' };
   let times = '';
   for (let t = t0; t < t1; t += 30 * MINUTE) times += `<span style="left:${x(t)}px">${new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? `${fmtDay(t)} ` : ''}${fmtTime(t)}</span>`;
   view.innerHTML = `
@@ -5353,13 +5359,15 @@ function renderGuideRows() {
   let html = '';
   for (let i = gs.rendered; i < end; i++) {
     const c = gs.channels[i];
+    let edge = -Infinity;   // provider guides sometimes list two programmes for the same slot: draw the first only (they used to print over each other)
     const progs = gs.g.list(c).map((p, k) => {
-      if (p[1] <= gs.t0 || p[0] >= gs.t1) return '';
+      if (p[1] <= gs.t0 || p[0] >= gs.t1 || p[0] < edge) return '';
+      edge = p[1];
       const left = Math.max(0, x(p[0])), right = Math.min(x(gs.t1), x(p[1]));
       const cls = p[0] <= now && p[1] > now ? ' live' : p[1] <= now ? ' past' : '';
       return `<button class="gprog${cls}" data-p="${k}" style="left:${left}px;width:${Math.max(2, right - left - 2)}px"><b>${esc(p[2])}</b><span>${fmtRange(p)}</span></button>`;
     }).join('');
-    html += `<div class="grow" data-c="${i}"><button class="gch" data-ch>${logoHtml(c)}<span>${esc(c.name)}</span></button><div class="gline">${progs || `<span class="gnone" style="left:${Math.max(0, x(now - 25 * MINUTE))}px">No guide information</span>`}</div></div>`;
+    html += `<div class="grow" data-c="${i}"><button class="gch" data-ch>${logoHtml(c)}<span>${esc(channelLabel(c.name))}</span></button><div class="gline">${progs || `<span class="gnone" style="left:${Math.max(0, x(now - 25 * MINUTE))}px">No guide information</span>`}</div></div>`;
   }
   rows.insertAdjacentHTML('beforeend', html);
   gs.rendered = end;
@@ -6262,18 +6270,6 @@ async function settingsSheet() {
   } catch {}
   sheet(`<div class="sheet-title">Settings</div>
     <form class="form" id="settings">
-      ${isNative ? `<div class="section-title">Connection</div>
-      <p class="muted">The iPhone app plays streams directly from your provider. Your server adds the TV guide, sync with your other devices, movies &amp; series and downloads${state.settings.serverUrl ? ` (connected: ${esc(state.settings.serverUrl)})` : ''}.</p>
-      <button type="button" class="btn" id="server-key-2">${state.settings.serverUrl ? 'Change server' : 'Connect your server'}</button>
-      <label class="switch"><span><b>Live scores on the Lock Screen</b><span class="muted">When a team you follow is playing, its score shows on the Lock Screen and in the Dynamic Island. It updates while the app is open or playing, and says when it last did.</span></span><input type="checkbox" name="liveActivities" ${s.liveActivities !== false ? 'checked' : ''}></label>` : `<div class="section-title">Proxy</div>
-      ${serverProxy.available
-        ? `<p class="muted">Your server’s built-in proxy is ${serverProxy.needsKey ? '<b>waiting for its key</b>' : 'active'}. Leave the address below empty to use it.</p>
-           <button type="button" class="btn" id="server-key-2">${serverProxy.needsKey ? 'Enter server key' : 'Change server key'}</button>`
-        : `<p class="muted">Lets the app reach http:// IPTV servers and servers that block web apps. Host the app on your own server (it has a proxy built in) or set up a free one: <a href="https://github.com/wmorgan97/m3u-player/blob/main/proxy/README.md" target="_blank" rel="noopener">instructions</a>.</p>`}
-      <label>Proxy address<input name="proxy" value="${esc(s.proxy)}" placeholder="https://m3u-proxy.you.workers.dev/?url={url}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
-      <label>Send streams through the proxy<select name="streamProxy">
-        ${[['http', 'Only http:// streams (recommended)'], ['all', 'All streams'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.streamProxy === v ? 'selected' : ''}>${l}</option>`).join('')}
-      </select></label>`}
       <div class="section-title">Appearance</div>
       <label>Row size<select name="density">${[['compact', 'Compact'], ['standard', 'Standard'], ['large', 'Large']].map(([v, l]) => `<option value="${v}" ${(s.density || 'standard') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Accent colour<select name="accent">${[['', 'Blue'], ['teal', 'Teal'], ['green', 'Green'], ['purple', 'Purple'], ['orange', 'Orange'], ['red', 'Red']].map(([v, l]) => `<option value="${v}" ${(s.accent || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -6312,6 +6308,19 @@ async function settingsSheet() {
       <label class="switch"><span><b>Try HLS for .ts links</b><span class="muted">Most IPTV providers also serve each .ts channel as .m3u8, which iPhone can play. Tried first, with the original link as backup.</span></span>
         <input type="checkbox" name="tsToHls" ${s.tsToHls ? 'checked' : ''}></label>`}
       <div class="form-actions"><button class="btn primary">Save settings</button></div>
+      <!-- connection and proxy last: technical, rarely changed (it used to be the first thing Settings showed) -->
+      ${isNative ? `<div class="section-title">Connection</div>
+      <p class="muted">The iPhone app plays streams directly from your provider. Your server adds the TV guide, sync with your other devices, movies &amp; series and downloads${state.settings.serverUrl ? ` (connected: ${esc(state.settings.serverUrl)})` : ''}.</p>
+      <button type="button" class="btn" id="server-key-2">${state.settings.serverUrl ? 'Change server' : 'Connect your server'}</button>
+      <label class="switch"><span><b>Live scores on the Lock Screen</b><span class="muted">When a team you follow is playing, its score shows on the Lock Screen and in the Dynamic Island. It updates while the app is open or playing, and says when it last did.</span></span><input type="checkbox" name="liveActivities" ${s.liveActivities !== false ? 'checked' : ''}></label>` : `<div class="section-title">Connection (advanced)</div>
+      ${serverProxy.available
+        ? `<p class="muted">Your server’s built-in proxy is ${serverProxy.needsKey ? '<b>waiting for its key</b>' : 'active'}. Leave the address below empty to use it.</p>
+           <button type="button" class="btn" id="server-key-2">${serverProxy.needsKey ? 'Enter server key' : 'Change server key'}</button>`
+        : `<p class="muted">Lets the app reach http:// IPTV servers and servers that block web apps. Host the app on your own server (it has a proxy built in) or set up a free one: <a href="https://github.com/wmorgan97/m3u-player/blob/main/proxy/README.md" target="_blank" rel="noopener">instructions</a>.</p>`}
+      <label>Proxy address<input name="proxy" value="${esc(s.proxy)}" placeholder="https://m3u-proxy.you.workers.dev/?url={url}" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Send streams through the proxy<select name="streamProxy">
+        ${[['http', 'Only http:// streams (recommended)'], ['all', 'All streams'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.streamProxy === v ? 'selected' : ''}>${l}</option>`).join('')}
+      </select></label>`}
     </form>
     ${profilesSectionHtml()}
     <div class="section-title">Parental control</div>
