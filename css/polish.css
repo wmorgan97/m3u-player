@@ -1586,3 +1586,9 @@ body:has(.mg-sheet:not([hidden])) .toast { top: auto; bottom: calc(var(--safe-bo
   #list .row .icon-btn { width: 44px; height: 44px; border-radius: 12px; background: rgba(255,255,255,.04); }
   #list .row .icon-btn + .icon-btn { margin-left: 6px; }
 }
+
+/* Phones: no Guide tab. Live TV's rows already show now and next, and the full grid is cramped upright (owner, 2026-12-02).
+   The guide is still reachable from the guide button at the top of Live TV; the TV, iPad and desktop keep the tab. */
+@media (max-width: 600px) and (pointer: coarse) {
+  [data-nav="guide"] { display: none !important; }
+}
