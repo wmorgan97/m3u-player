@@ -1579,3 +1579,10 @@ body:has(.mg-sheet:not([hidden])) .toast { top: auto; bottom: calc(var(--safe-bo
 
 /* Top 10 cards: the rank number + poster only, on every page (Movies/Series used to show the title beside the poster). */
 .t10 > .poster-name, .t10 > .muted { display: none !important; }
+
+/* Channel rows on phones: the star and ⋯ get a full 44pt target with a faint shape, so a slightly shaky tap
+   lands on the button and not on the row behind it (customer audit, 2026-12-02). */
+@media (pointer: coarse) {
+  #list .row .icon-btn { width: 44px; height: 44px; border-radius: 12px; background: rgba(255,255,255,.04); }
+  #list .row .icon-btn + .icon-btn { margin-left: 6px; }
+}
