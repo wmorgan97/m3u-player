@@ -1509,7 +1509,7 @@ async function homeSearch(q, box = $('#home-results')) {
   shelfItems.set('hs-movie', movies.slice(0, 8)); shelfItems.set('hs-series', series.slice(0, 8)); shelfItems.set('hs-tv', onTv);
   // "On TV": upcoming programmes mentioning it on your channels, with one-tap reminders for all and Follow.
   const tvRow = ({ channel: c, prog }, key, k) => `<div class="hs-row" tabindex="-1" data-shelf="${key}" data-k="${k}">${logoHtml(c)}<span class="row-text"><span class="row-name">${esc(prog[2])}</span><span class="muted">${esc(`${fmtDay(prog[0])} ${fmtTime(prog[0])} · ${c.name}`)}</span></span>${hasReminder(c, prog) ? icon('clock') : ''}</div>`;
-  const tvActions = onTv.length ? `<div class="hs-actions"><button class="btn small primary" data-remind-all>${icon('clock')} Remind me on all (${onTv.length})</button><button class="btn small" data-follow>${isFollowing(q) ? 'Following ✓' : `Follow ${esc(q.trim())}`}</button></div>` : '';
+  const tvActions = onTv.length ? `<div class="hs-actions"><button class="btn small" data-remind-all>${icon('clock')} Remind me (${onTv.length})</button><button class="btn small" data-follow>${isFollowing(q) ? 'Following ✓' : `Follow ${esc(q.trim())}`}</button></div>` : '';
   box.innerHTML = (section('Channels', 'hs-chan', chans, chanRow) + (onTv.length ? `<div class="hs-title">On TV · next 3 days</div>${tvActions}${onTv.slice(0, 12).map((it, k) => tvRow(it, 'hs-tv', k)).join('')}` : '')
     + section('Movies', 'hs-movie', movies.slice(0, 8), vodRow) + section('Series', 'hs-series', series.slice(0, 8), vodRow)) || '<div class="muted hs-empty">Nothing matches.</div>';
   box.querySelector('[data-remind-all]')?.addEventListener('click', e => { e.stopPropagation(); remindAll(q.trim(), onTv).then(() => homeSearch(q, box)); });
@@ -3043,7 +3043,7 @@ async function showDownloads({ keep = false } = {}) {
     </span>`;
   };
   view.innerHTML = `
-    <p class="muted">${esc(space || 'Downloaded titles play without a connection.')}${window.showSaveFilePicker ? ' On this computer, downloads go straight to a file you choose.' : ''}</p>
+    <p class="muted">${esc((space || 'Downloaded titles play without a connection').replace(/\.?$/, '.'))}${window.showSaveFilePicker && !/iPhone|iPad|Android/.test(navigator.userAgent) ? ' On this computer, downloads go straight to a file you choose.' : ''}</p>
     ${list.length ? `<ul class="cards">${list.map(m => m.native ? nativeDlRow(m) : `<li class="card dl" data-dl="${m.id}">
       <span class="hs-poster">${m.logo ? `<img src="${esc(m.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>
       <span class="card-text"><span class="card-title">${esc(niceName(m))}</span>
@@ -4693,12 +4693,14 @@ const passLabel = g => String(g || '').replace(/[^\p{L}\p{N}&+./' -]+/gu, ' ').r
 const ukChName = c => channelLabel(c.name).replace(/^\s*(?:uk|gb)\s*[:|\-]\s*/i, '').replace(/\s*\/\/.*$/, '').trim() || c.name;
 // Why this channel: the guide's programme name ("Live on Sky Sports Tennis · WTA Finals: Day 1 Singles"; the tile already has a live marker).
 const fxProg = it => { const t = String(it.prog?.[2] || '').replace(it.f?.status === 'live' ? /^live\s*[:|-]?\s*/i : /^$/, '').trim(); return t ? `<span class="sp-prog">${esc(t)}</span>` : ''; };
-const fxWhere = it => it.channel && it.evGroup ? `<span class="sp-on">On ${esc(passLabel(it.channel.group) || channelLabel(it.channel.name))}</span>`
+// Event channels carry a date and time in their names ("Chelsea v. Crystal Palace (2026-12-02 14:20:05)"): the card already shows the time.
+const evName = n => String(n || '').replace(/\s*[([]?\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?[)\]]?/g, '').replace(/\s{2,}/g, ' ').trim();
+const fxWhere = it => it.channel && it.evGroup ? `<span class="sp-on">On ${esc(passLabel(it.channel.group) || evName(channelLabel(it.channel.name)))}</span>`
   : it.channel
-  ? (it.ev === 'tournament' ? `<span class="sp-likely sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Likely on </span><b>${esc(ukChName(it.channel))}</b>${fxProg(it)}</span></span>`
+  ? (it.ev === 'tournament' ? `<span class="sp-likely sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Probably on </span><b>${esc(ukChName(it.channel))}</b>${fxProg(it)}</span></span>`
     : it.ev === 'candidate' ? `<span class="sp-on sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Live now · </span><b>Find a channel</b></span></span>`
     : it.ev === 'sportlive' ? `<span class="sp-on sp-chip">${icon('play', 'sp-pi')}<span class="sp-chip-t"><span class="sp-lead">Live on </span><b>${esc(ukChName(it.channel))}</b>${fxProg(it)}</span></span>`
-    : it.ev === 'likely' ? `<span class="sp-likely">Likely on ${esc(teamChLabel(it.channel))} channel</span>` : `<span class="sp-on">On ${esc(it.teamCh ? `${teamChLabel(it.channel)} channel` : channelLabel(it.channel.name))}</span>`)
+    : it.ev === 'likely' ? `<span class="sp-likely">Probably on ${esc(teamChLabel(it.channel))}</span>` : `<span class="sp-on">On ${esc(it.teamCh ? `${teamChLabel(it.channel)} channel` : channelLabel(it.channel.name))}</span>`)
   : fxHub.chAt || !it.f ? '<span class="sp-off">Not on your channels</span>' : '';
 const fxLines = (it, live = false) => it.f?.home
   ? `<span class="sp-fx-team">${crest(it.f.home)}<span>${esc(fxName(it.f.home))}</span>${it.f.status !== 'scheduled' && it.f.home.score != null && !hideScores() ? `<b>${esc(it.f.home.score)}</b>` : ''}</span>
