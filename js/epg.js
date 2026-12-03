@@ -75,7 +75,13 @@ export class XmltvParser {
       const isProg = start === p;
       const close = isProg ? '</programme>' : '</channel>';
       const end = buf.indexOf(close, start);
-      if (end < 0) { pos = start; break; }
+      if (end < 0) {
+        // No closing tag yet. Normally it arrives in the next piece; but a block that never closes (a broken or odd guide
+        // file) used to make every later piece re-scan everything from here, which pinned the server's CPU for hours
+        // (Dec 2026). No real programme is anywhere near 2 MB, so at most that much is held while waiting.
+        // (Nothing after this point has closed either, so keep only the last 2 MB: enough for any real block to finish.)
+        pos = Math.max(start, buf.length - 2_000_000); break;
+      }
       const block = buf.slice(start, end);
       if (isProg) this.programme(block); else this.channel(block);
       pos = end + close.length;
