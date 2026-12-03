@@ -13,6 +13,7 @@
 // also go through it. GET /proxy without a url reports whether a key is needed.
 
 import { createServer } from 'node:http';
+import { Worker } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -204,9 +205,28 @@ export function createAppServer() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv[1])) {
+  startWatchdog();
   createAppServer().listen(port, hostAddr, () => {
     console.log(`M3U Player on http://${hostAddr === '0.0.0.0' ? 'localhost' : hostAddr}:${port}${proxyKey ? ' (proxy key required)' : ''}`);
   });
 }
 
 process.on('uncaughtException', e => console.error('[uncaught]', e));   // one bad request must never take the app down
+
+
+// Watchdog. In Dec 2026 the server twice got stuck for hours: still running, a full CPU core busy, answering nothing.
+// A second thread watches a heartbeat from this one; if it stops for 60s (the longest normal busy spell, a guide index,
+// is about 20s) it notes it in run.log and ends the process, and run.cmd starts a fresh one 2 seconds later.
+function startWatchdog() {
+  const beat = new Int32Array(new SharedArrayBuffer(4));
+  const tick = () => Atomics.store(beat, 0, Math.floor(Date.now() / 1000) & 0x7fffffff);
+  tick(); setInterval(tick, 5000).unref();
+  const log = join(fileURLToPath(new URL('..', import.meta.url)), 'run.log');
+  new Worker(`
+    const { workerData: { beat, log } } = require('node:worker_threads'); const fs = require('node:fs');
+    setInterval(() => {
+      const late = (Math.floor(Date.now() / 1000) & 0x7fffffff) - Atomics.load(beat, 0);
+      if (late > 60) { try { fs.appendFileSync(log, '[watchdog] server stuck for ' + late + 's: restarting\\n'); } catch {} process.kill(process.pid); }
+    }, 5000);
+  `, { eval: true, workerData: { beat, log } }).unref();
+}
